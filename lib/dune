@@ -1,0 +1,4 @@
+(library
+ (name paragraph_workspace)
+ (libraries core sqlite3)
+ (preprocess (pps ppx_jane)))

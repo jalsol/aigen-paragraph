@@ -1,0 +1,4 @@
+(rule
+ (alias e2e)
+ (deps desktop.py run.sh close_window.c)
+ (action (run bash %{dep:run.sh} %{exe:../../bin/paragraph.exe})))

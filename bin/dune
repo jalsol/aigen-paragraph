@@ -1,0 +1,5 @@
+(executable
+ (name paragraph)
+ (public_name paragraph)
+ (modes native)
+ (libraries paragraph_workspace lablgtk3 cairo2 core sqlite3 core_unix core_unix.sys_unix))
