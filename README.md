@@ -21,15 +21,15 @@ The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Pa
 
 ## Getting started
 
-The project is tested with OCaml 5.4.0 and Dune 3.21 in an opam switch named `raven`. On Linux, install the GTK 3, Cairo, and SQLite development packages for your distribution. Then install the OCaml dependencies and launch the app from the repository root.
+The project is tested with OCaml 5.4.0 and Dune 3.21. The examples use an opam switch named `paragraph-5.4`. If you already have a switch with OCaml 5.4.0, substitute its name in the commands. On Linux, install the GTK 3, Cairo, and SQLite development packages for your distribution. Then install the OCaml dependencies and launch the app from the repository root.
 
 ```sh
 # Create the switch if you don't already have it.
-opam switch create raven 5.4.0
+opam switch create paragraph-5.4 5.4.0
 
-opam install --switch=raven . --deps-only --with-test
-opam exec --switch=raven -- dune build
-opam exec --switch=raven -- dune exec paragraph
+opam install --switch=paragraph-5.4 . --deps-only --with-test
+opam exec --switch=paragraph-5.4 -- dune build
+opam exec --switch=paragraph-5.4 -- dune exec paragraph
 ```
 
 ## Using the workspace
@@ -46,7 +46,7 @@ Paragraph creates a database on first launch and reopens it on subsequent launch
 To open a separate workspace, set `PARAGRAPH_DB` to a writable file path in an existing directory.
 
 ```sh
-PARAGRAPH_DB=/tmp/paragraph-demo.sqlite3 opam exec --switch=raven -- dune exec paragraph
+PARAGRAPH_DB=/tmp/paragraph-demo.sqlite3 opam exec --switch=paragraph-5.4 -- dune exec paragraph
 ```
 
 This rewrite starts with a new workspace. Importing databases from the original C++ application is outside its scope.
@@ -54,8 +54,8 @@ This rewrite starts with a new workspace. Importing databases from the original 
 ## Testing
 
 ```sh
-opam exec --switch=raven -- dune runtest
-opam exec --switch=raven -- dune build @test/e2e/e2e
+opam exec --switch=paragraph-5.4 -- dune runtest
+opam exec --switch=paragraph-5.4 -- dune build @test/e2e/e2e
 ```
 
 `dune runtest` runs Jane Street expect and inline tests for workspace rules and SQLite behavior, including reopening a database and rolling back a failed save. The desktop suite launches Paragraph under Xvfb with a temporary database and exercises editing, save retry, individual graph-node dragging, and persistence across restarts.
