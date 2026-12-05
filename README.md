@@ -4,6 +4,21 @@
 
 The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Paragraph (C++)](https://github.com/YangTuanAnh/paragraph_cpp)
 
+## How it was built
+
+- **Planning** used the OpenSpec skills with GPT-6.2 Astra (high).
+- **Implementation** used GPT-6.2 Sol (light).
+
+## Screenshots
+
+### Task workspace
+
+![Paragraph's Workspace tab showing the Inbox, Next Actions, project progress, and a task inspector](docs/screenshots/workspace.png)
+
+### Relationship graph
+
+![Paragraph's Graph tab showing a shared resource linked to two projects, with the resource inspector open](docs/screenshots/graph.png)
+
 ## Getting started
 
 The project is tested with OCaml 5.4.0 and Dune 3.21 in an opam switch named `raven`. On Linux, install the GTK 3, Cairo, and SQLite development packages for your distribution. Then install the OCaml dependencies and launch the app from the repository root.
