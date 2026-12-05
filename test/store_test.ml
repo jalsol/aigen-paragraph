@@ -1,5 +1,6 @@
 open! Core
 open Paragraph_workspace
+open Workspace
 
 let with_workspace test =
   let path = Filename_unix.temp_file "paragraph-test-" ".sqlite3" in
@@ -14,27 +15,26 @@ let connect path use =
 let%test_unit "fresh workspaces enable foreign keys on every connection" =
   with_workspace (fun path ->
     let check_empty db =
-      List.iter
-        ~f:(fun table ->
-          let count =
-            Store.query db ("SELECT count(*) FROM " ^ table) [] (fun row ->
-              Sqlite3.column_int row 0)
-          in
-          [%test_eq: int list] count [ 0 ])
-        [ "areas"; "projects"; "tasks"; "resources"; "project_resources" ];
-      match
-        Store.exec
-          db
-          "INSERT INTO projects (name, area_id, archived) VALUES ('Invalid', 99, 0)"
-      with
-      | () -> failwith "Accepted a missing parent"
+      let snapshot = Store.snapshot db in
+      [%test_eq: record list] snapshot.records [];
+      [%test_eq: (id * id) list] snapshot.attachments [];
+      let invalid =
+        Project_record
+          { id = 0L
+          ; name = "Invalid"
+          ; area_id = Some 99L
+          ; start_date = None
+          ; due_date = None
+          ; archived = false
+          }
+      in
+      match Store.create db invalid with
+      | _ -> failwith "Accepted a missing parent"
       | exception Store.Error _ -> ()
     in
     connect path check_empty;
     connect path check_empty)
 ;;
-
-open Workspace
 
 let%test_unit "all record types round-trip and keep their identities after reassignment" =
   with_workspace (fun path ->
@@ -172,9 +172,8 @@ let%test_unit "saved assignments drive graph edges after moving and clearing a t
       let task_id = Store.create db (Task_record assigned) in
       let alone = Store.create db (Task_record task) in
       let read_graph () =
-        graph
-          (List.concat_map ~f:(Store.load db) [ Area; Project; Task; Resource ])
-          (Store.attachments db)
+        let snapshot = Store.snapshot db in
+        graph snapshot.records snapshot.attachments
       in
       let initial = read_graph () in
       [%test_eq: int] (List.length initial.nodes) 5;
@@ -231,4 +230,25 @@ let%test_unit "a failed attachment save rolls back edits and links before retry"
     connect path (fun db ->
       [%test_eq: record list] (Store.load db Resource) [ Resource_record edited ];
       [%test_eq: (id * id) list] (Store.attachments db) [ review, original.id ]))
+;;
+
+let%test_unit "completing a task from a stale view preserves a newer edit" =
+  with_workspace (fun path ->
+    connect path (fun view ->
+      let task =
+        match new_record Task "Draft title" with
+        | Task_record task -> task
+        | _ -> assert false
+      in
+      let id = Store.create view (Task_record task) in
+      let original = { task with id } in
+      let snapshot = Store.snapshot view in
+      let edited = { original with name = "Updated elsewhere"; urgency = "High" } in
+      connect path (fun editor -> Store.update editor (Task_record edited));
+      [%test_eq: record list] snapshot.records [ Task_record original ];
+      Store.complete_task view id;
+      let snapshot = Store.snapshot view in
+      [%test_eq: record list]
+        snapshot.records
+        [ Task_record { edited with completed = true } ]))
 ;;

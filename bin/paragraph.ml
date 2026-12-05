@@ -68,8 +68,7 @@ let parent_id = function
   | Area_record _ -> None
 ;;
 
-let parent_field db box kind assigned =
-  let parents = Store.load db kind in
+let parent_field box kind parents assigned =
   let entries =
     (None, "Unassigned")
     :: List.map ~f:(fun record -> Some (snd (identity record)), name record) parents
@@ -124,6 +123,11 @@ let run db =
     GPack.vbox ~spacing:8 ~border_width:20 ~packing:sidebar#add_with_viewport ()
   in
   let selection = ref None in
+  let snapshot = ref (Store.snapshot db) in
+  let records_of_kind kind =
+    List.filter !snapshot.records ~f:(fun record ->
+      equal_kind (fst (identity record)) kind)
+  in
   let page title =
     let tab_label = (GMisc.label ~text:title ())#coerce in
     let scroll = GBin.scrolled_window ~hpolicy:`NEVER () in
@@ -152,7 +156,8 @@ let run db =
     let read_name = text_field inspector "Name" (name record) in
     let read_parent =
       match parent_kind kind with
-      | Some parent -> parent_field db inspector parent (parent_id record)
+      | Some parent ->
+        parent_field inspector parent (records_of_kind parent) (parent_id record)
       | None -> fun () -> None
     in
     let read_record =
@@ -209,8 +214,8 @@ let run db =
     let read_projects =
       match kind with
       | Resource ->
-        let projects = Store.load db Project in
-        let attached = Store.attachments db in
+        let projects = records_of_kind Project in
+        let attached = !snapshot.attachments in
         ignore (label inspector "Linked projects");
         let choices =
           List.map
@@ -264,8 +269,11 @@ let run db =
       ~f:edit
       (List.find
          ~f:(fun record -> equal_identity (identity record) key)
-         (Store.load db kind))
+         (records_of_kind kind))
   and refresh () =
+    snapshot := Store.snapshot db;
+    render ()
+  and render () =
     List.iter
       ~f:(fun (kind, box) ->
         clear box;
@@ -276,7 +284,7 @@ let run db =
              selection := None;
              redraw_graph ();
              edit (new_record kind ""));
-        let records = Store.load db kind in
+        let records = records_of_kind kind in
         let add_record record =
           button box (name record) (fun () -> select (identity record))
         in
@@ -286,7 +294,7 @@ let run db =
           let groups =
             List.map
               ~f:(fun record -> Some (snd (identity record)), name record)
-              (Store.load db parent)
+              (records_of_kind parent)
             @ [ None, "Unassigned" ]
           in
           List.iter
@@ -304,7 +312,7 @@ let run db =
             groups)
       lists;
     clear overview;
-    let tasks = tasks (Store.load db Task) in
+    let tasks = tasks (records_of_kind Task) in
     ignore (label overview "Inbox");
     List.iter
       ~f:(fun (task : task) ->
@@ -326,7 +334,7 @@ let run db =
         ignore (open_task#connect#clicked ~callback:(fun () -> select (Task, task.id)));
         let error = label overview "" in
         button row ("Complete " ^ task.name) (fun () ->
-          match Store.update db (Task_record { task with completed = true }) with
+          match Store.complete_task db task.id with
           | () ->
             refresh ();
             if Option.equal equal_identity !selection (Some (Task, task.id))
@@ -342,13 +350,12 @@ let run db =
           overview
           (Printf.sprintf "%s · %d of %d complete" project.name completed total)
           (fun () -> select (Project, project.id)))
-      (project_progress (Store.load db Project) tasks);
-    let records = List.concat_map ~f:(fun (kind, _) -> Store.load db kind) sections in
-    update_graph (graph records (Store.attachments db))
+      (project_progress (records_of_kind Project) tasks);
+    update_graph (graph !snapshot.records !snapshot.attachments)
   in
   on_select := select;
   ignore (label inspector "Select a record to edit it.");
-  refresh ();
+  render ();
   ignore (window#connect#destroy ~callback:GMain.quit);
   window#show ();
   GMain.main ()

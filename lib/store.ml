@@ -36,8 +36,8 @@ let execute db sql values =
     | rc -> fail db rc)
 ;;
 
-let transaction db work =
-  exec db "BEGIN IMMEDIATE";
+let transaction ?(write = true) db work =
+  exec db (if write then "BEGIN IMMEDIATE" else "BEGIN");
   try
     let value = work () in
     exec db "COMMIT";
@@ -163,6 +163,11 @@ let update db record =
   if Sql.changes db <> 1 then raise (Error "Record no longer exists")
 ;;
 
+let complete_task db task_id =
+  execute db "UPDATE tasks SET completed=1 WHERE id=?" [ id task_id ];
+  if Sql.changes db <> 1 then raise (Error "Task no longer exists")
+;;
+
 let load db kind =
   let table, columns, _ = fields (new_record kind "") in
   let decode row =
@@ -214,6 +219,18 @@ let attachments db =
     "SELECT project_id,resource_id FROM project_resources ORDER BY project_id,resource_id"
     []
     (fun row -> Sql.column_int64 row 0, Sql.column_int64 row 1)
+;;
+
+type snapshot =
+  { records : record list
+  ; attachments : (id * id) list
+  }
+
+let snapshot db =
+  transaction ~write:false db (fun () ->
+    let records = List.concat_map [ Area; Project; Task; Resource ] ~f:(load db) in
+    let attachments = attachments db in
+    { records; attachments })
 ;;
 
 let attach db ~project_id ~resource_id =
