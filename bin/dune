@@ -1,8 +1,30 @@
+(rule
+ (target paragraph_icon.o)
+ (enabled_if (= %{os_type} Win32))
+ (deps paragraph.rc ../assets/paragraph.ico)
+ (action (run windres -i %{dep:paragraph.rc} -O coff -o %{target})))
+
+(rule
+ (target platform_link_flags.sexp)
+ (enabled_if (= %{os_type} Win32))
+ (deps paragraph_icon.o)
+ (action (write-file %{target} "(-cclib bin/paragraph_icon.o -cclib -lshell32 -cclib -mwindows)\n")))
+
+(rule
+ (target platform_link_flags.sexp)
+ (enabled_if (<> %{os_type} Win32))
+ (action (write-file %{target} "()\n")))
+
 (executable
  (name paragraph)
  (public_name paragraph)
  (modes native)
+ (foreign_stubs
+  (language c)
+  (names platform_stubs))
+ (link_flags (:standard (:include platform_link_flags.sexp)))
  (modules
+  app_icon
   themes
   graph_view
   app_state
@@ -13,4 +35,4 @@
   inspector_view
   settings_view
   paragraph)
- (libraries paragraph_workspace lablgtk3 cairo2 core sqlite3 core_unix core_unix.sys_unix))
+ (libraries paragraph_workspace lablgtk3 cairo2 core sqlite3 unix))

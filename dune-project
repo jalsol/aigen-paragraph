@@ -12,7 +12,6 @@
  (depends
   (ocaml (>= 5.4.0))
   core
-  core_unix
   ppx_jane
   (ppx_expect :with-test)
   lablgtk3

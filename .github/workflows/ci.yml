@@ -37,3 +37,55 @@ jobs:
 
       - name: Run desktop E2E suite
         run: opam exec -- dune build @test/e2e/e2e
+
+      - name: Stage Linux executable
+        run: |
+          mkdir -p dist/paragraph-linux-x86_64
+          cp -L _build/install/default/bin/paragraph dist/paragraph-linux-x86_64/paragraph
+          cp assets/paragraph.png assets/paragraph.desktop dist/paragraph-linux-x86_64/
+          chmod 755 dist/paragraph-linux-x86_64/paragraph
+          tar -czf dist/paragraph-linux-x86_64.tar.gz -C dist paragraph-linux-x86_64
+
+      - name: Upload Linux executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: paragraph-linux-x86_64
+          path: dist/paragraph-linux-x86_64.tar.gz
+
+  windows-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          update: true
+          install: >-
+            mingw-w64-x86_64-gtk3
+            mingw-w64-x86_64-cairo
+            mingw-w64-x86_64-sqlite3
+            mingw-w64-x86_64-pkg-config
+            mingw-w64-x86_64-adwaita-icon-theme
+            mingw-w64-x86_64-binutils
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.4.0
+          dune-cache: true
+
+      - name: Install OCaml dependencies
+        run: opam install . --deps-only --with-test --yes
+
+      - name: Build and run unit/expect tests
+        run: |
+          opam exec -- dune build
+          opam exec -- dune runtest
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: paragraph-windows-x86_64
+          path: _build/default/bin/paragraph.exe

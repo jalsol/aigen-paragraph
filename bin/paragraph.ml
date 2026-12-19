@@ -2,30 +2,6 @@ open! Core
 open Paragraph_workspace
 open Workspace
 
-let app_icon_xpm =
-  [| "16 16 3 1"
-   ; ". c None"
-   ; "# c #2f6697"
-   ; "+ c #ffffff"
-   ; "................"
-   ; "..############.."
-   ; ".##############."
-   ; ".##++++++++++##."
-   ; ".##++######++##."
-   ; ".##++######++##."
-   ; ".##++######++##."
-   ; ".##++++++++++##."
-   ; ".##++##++++++++."
-   ; ".##++##++####..."
-   ; ".##++##++#++++.."
-   ; ".##++##++#++++.."
-   ; ".##++##++####..."
-   ; ".##############."
-   ; "..############.."
-   ; "................"
-  |]
-;;
-
 let run db ~db_path =
   let snapshot =
     match Store.snapshot db with
@@ -39,7 +15,7 @@ let run db ~db_path =
   in
   Themes.apply initial_theme;
   let window = GWindow.window ~title:application_name ~width:1200 ~height:760 () in
-  window#set_icon (Some (GdkPixbuf.from_xpm_data app_icon_xpm));
+  window#set_icon (Some (App_icon.create_pixbuf ()));
   let accel_group = GtkData.AccelGroup.create () in
   window#add_accel_group accel_group;
   let state = App_state.create ~db ~db_path ~window ~snapshot ~theme:initial_theme in
@@ -159,6 +135,8 @@ let run db ~db_path =
 ;;
 
 let () =
+  Glib.set_prgname "paragraph";
+  Glib.set_application_name application_name;
   ignore (GMain.init ());
   let db_path = Ui_helpers.database_path () in
   match Store.open_workspace db_path with

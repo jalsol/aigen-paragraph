@@ -1,3 +1,4 @@
+module Stdlib_unix = Unix
 open! Core
 open Paragraph_workspace
 open Workspace
@@ -324,47 +325,71 @@ let pluralize count singular plural =
   Printf.sprintf "%d %s" count (if count = 1 then singular else plural)
 ;;
 
+external shell_open : string -> int = "paragraph_shell_open"
+
 let rec mkdir path =
-  if not (Sys_unix.file_exists_exn path)
+  if not (Stdlib.Sys.file_exists path)
   then (
-    mkdir (Filename.dirname path);
-    try Core_unix.mkdir ~perm:0o700 path with
-    | Core_unix.Unix_error (Core_unix.EEXIST, _, _) -> ())
+    let parent = Filename.dirname path in
+    if not (String.equal parent path) then mkdir parent;
+    try Stdlib.Sys.mkdir path 0o700 with
+    | Sys_error _ when Stdlib.Sys.file_exists path -> ())
 ;;
 
 let database_path () =
-  match Sys.getenv "PARAGRAPH_DB" with
-  | Some path when not (String.is_empty path) -> path
-  | _ ->
-    let base =
-      match Sys.getenv "XDG_DATA_HOME" with
-      | Some path when not (Filename.is_relative path) -> path
-      | _ -> Filename.concat (Sys.getenv_exn "HOME") ".local/share"
-    in
-    let directory = Filename.concat base "paragraph" in
-    mkdir directory;
-    Filename.concat directory "workspace.sqlite3"
+  let path =
+    Platform_paths.resolve_database_path
+      ~is_win32:Stdlib.Sys.win32
+      ~is_relative:Stdlib.Filename.is_relative
+      ~concat:Stdlib.Filename.concat
+      ~getenv:Stdlib.Sys.getenv_opt
+  in
+  (match Stdlib.Sys.getenv_opt "PARAGRAPH_DB" with
+   | Some override when not (String.is_empty override) -> ()
+   | _ -> mkdir (Filename.dirname path));
+  path
+;;
+
+let posix_opener =
+  lazy
+    (try
+       let ic = Stdlib_unix.open_process_in "uname -s" in
+       let line =
+         Exn.protect
+           ~finally:(fun () -> ignore (Stdlib_unix.close_process_in ic))
+           ~f:(fun () -> Stdlib.input_line ic)
+       in
+       if String.equal (String.lowercase (String.strip line)) "darwin"
+       then "open"
+       else "xdg-open"
+     with
+     | _ -> "xdg-open")
+;;
+
+let reap_later pid =
+  ignore
+    (GMain.Timeout.add ~ms:250 ~callback:(fun () ->
+       try fst (Stdlib_unix.waitpid [ Stdlib_unix.WNOHANG ] pid) = 0 with
+       | Stdlib_unix.Unix_error (Stdlib_unix.ECHILD, _, _) -> false
+       | _ -> true))
 ;;
 
 let open_target target =
-  let sysname = String.lowercase (Core_unix.Utsname.sysname (Core_unix.uname ())) in
-  let prog = if String.equal sysname "darwin" then "open" else "xdg-open" in
-  (* Double-fork and redirect stdio to /dev/null so no FDs or zombies leak. *)
-  match Core_unix.fork () with
-  | `In_the_parent pid -> ignore (Core_unix.waitpid pid)
-  | `In_the_child ->
-    (match Core_unix.fork () with
-     | `In_the_parent _ -> Core_unix.exit_immediately 0
-     | `In_the_child ->
-       (try
-          let devnull = Core_unix.openfile ~mode:[ Core_unix.O_RDWR ] "/dev/null" in
-          Core_unix.dup2 ~src:devnull ~dst:Core_unix.stdin ();
-          Core_unix.dup2 ~src:devnull ~dst:Core_unix.stdout ();
-          Core_unix.dup2 ~src:devnull ~dst:Core_unix.stderr ();
-          Core_unix.close devnull;
-          never_returns (Core_unix.exec ~prog ~argv:[ prog; target ] ())
-        with
-        | _ -> Core_unix.exit_immediately 1))
+  if Stdlib.Sys.win32
+  then (
+    let code = shell_open target in
+    if code <= 32
+    then failwith (Printf.sprintf "Windows shell failed to open target (code %d)" code))
+  else (
+    let prog = force posix_opener in
+    let devnull = Stdlib_unix.openfile "/dev/null" [ Stdlib_unix.O_RDWR ] 0 in
+    let pid =
+      Exn.protect
+        ~finally:(fun () -> Stdlib_unix.close devnull)
+        ~f:(fun () ->
+          Stdlib_unix.create_process prog [| prog; target |] devnull devnull devnull)
+    in
+    reap_later pid)
 ;;
 
 let open_data_folder dir =
@@ -383,16 +408,18 @@ let sync_notes_folder ~data_dir records =
   let entries = Markdown_doc.export_entries records in
   let keep = Hash_set.create (module String) in
   List.iter entries ~f:(fun (rel, content) ->
-    let full = Filename.concat root rel in
+    let full =
+      Platform_paths.join_relative_path ~concat:Stdlib.Filename.concat ~base:root ~rel
+    in
     Hash_set.add keep full;
     Out_channel.write_all full ~data:content);
   List.iter subdirs ~f:(fun sub ->
     let dir = Filename.concat root sub in
-    List.iter (Sys_unix.ls_dir dir) ~f:(fun entry ->
+    List.iter (Array.to_list (Stdlib.Sys.readdir dir)) ~f:(fun entry ->
       let full = Filename.concat dir entry in
       if String.is_suffix entry ~suffix:".md" && not (Hash_set.mem keep full)
       then (
-        try Core_unix.unlink full with
+        try Stdlib.Sys.remove full with
         | _ -> ())));
   root
 ;;

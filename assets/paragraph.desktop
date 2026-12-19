@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Paragraph
+Comment=Local desktop task and reference workspace
+Exec=paragraph
+Icon=paragraph
+Terminal=false
+Categories=Office;ProjectManagement;
+StartupWMClass=paragraph

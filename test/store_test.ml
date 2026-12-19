@@ -5,8 +5,8 @@ open Workspace
 let ok_exn = Or_error.ok_exn
 
 let with_workspace test =
-  let path = Filename_unix.temp_file "paragraph-test-" ".sqlite3" in
-  Exn.protect ~finally:(fun () -> Core_unix.unlink path) ~f:(fun () -> test path)
+  let path = Stdlib.Filename.temp_file "paragraph-test-" ".sqlite3" in
+  Exn.protect ~finally:(fun () -> Stdlib.Sys.remove path) ~f:(fun () -> test path)
 ;;
 
 let connect path use =
