@@ -79,13 +79,15 @@ jobs:
       - name: Install OCaml dependencies
         run: opam install . --deps-only --with-test --yes
 
-      - name: Build and run unit/expect tests
-        run: |
-          opam exec -- dune build
-          opam exec -- dune runtest
+      - name: Build
+        run: opam exec -- dune build
+
+      - name: Run unit/expect tests
+        run: opam exec -- dune runtest
 
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
           name: paragraph-windows-x86_64
           path: _build/default/bin/paragraph.exe
+          if-no-files-found: error

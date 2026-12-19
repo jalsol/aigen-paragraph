@@ -8,7 +8,7 @@
  (target platform_link_flags.sexp)
  (enabled_if (= %{os_type} Win32))
  (deps paragraph_icon.o)
- (action (write-file %{target} "(-cclib bin/paragraph_icon.o -cclib -lshell32 -cclib -mwindows)\n")))
+ (action (write-file %{target} "(-cclib bin/paragraph_icon.o -cclib -lshell32 -cclib -subsystem -cclib windows)\n")))
 
 (rule
  (target platform_link_flags.sexp)
