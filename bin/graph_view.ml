@@ -1,4 +1,4 @@
-open! Core
+open! Base
 open Paragraph_workspace.Workspace
 
 type node =

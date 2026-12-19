@@ -8,7 +8,8 @@ bug-reports: "https://github.com/jalsol/aigen-paragraph/issues"
 depends: [
   "dune" {>= "3.21"}
   "ocaml" {>= "5.4.0"}
-  "core"
+  "base"
+  "stdio"
   "ppx_jane"
   "ppx_expect" {with-test}
   "lablgtk3"

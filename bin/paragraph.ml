@@ -1,4 +1,4 @@
-open! Core
+open! Base
 open Paragraph_workspace
 open Workspace
 
@@ -44,7 +44,7 @@ let run db ~db_path =
   state.switch_to_editor_tab <- (fun () -> tabs#goto_page !editor_page);
   state.sync_notes_dir <-
     (fun () ->
-      let data_dir = Filename.dirname db_path in
+      let data_dir = Stdlib.Filename.dirname db_path in
       try ignore (Ui_helpers.sync_notes_folder ~data_dir state.snapshot.records) with
       | _ -> ());
   state.prompt_unsaved <-
@@ -150,7 +150,7 @@ let () =
     in
     ignore (dialog#run ());
     dialog#destroy ();
-    exit 1
+    Stdlib.exit 1
   | Ok db ->
     Exn.protect
       ~finally:(fun () -> ignore (Store.close db))

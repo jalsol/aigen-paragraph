@@ -1,4 +1,4 @@
-open! Core
+open! Base
 open Paragraph_workspace
 open Ui_helpers
 
@@ -289,7 +289,7 @@ let create (state : App_state.t) ~packing =
       "folder-open-symbolic"
       ~tooltip:"Open notes folder"
       (fun () ->
-         let data_dir = Filename.dirname state.db_path in
+         let data_dir = Stdlib.Filename.dirname state.db_path in
          try open_notes_folder ~data_dir state.snapshot.records with
          | exn ->
            state.notes_error <- "Unable to open notes folder. " ^ Exn.to_string exn;

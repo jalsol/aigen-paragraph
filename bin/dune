@@ -35,4 +35,4 @@
   inspector_view
   settings_view
   paragraph)
- (libraries paragraph_workspace lablgtk3 cairo2 core sqlite3 unix))
+ (libraries paragraph_workspace lablgtk3 cairo2 base stdio sqlite3 unix))

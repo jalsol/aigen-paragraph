@@ -1,4 +1,4 @@
-open! Core
+open! Base
 open Workspace
 
 type t

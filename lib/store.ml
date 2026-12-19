@@ -1,4 +1,4 @@
-open! Core
+open! Base
 module Sql = Sqlite3
 
 type t = Sql.db
@@ -136,7 +136,7 @@ let optional encode = function
   | Some value -> encode value
 ;;
 
-let date = optional (fun value -> text (Date.to_string value))
+let date = optional (fun value -> text (Calendar_date.to_string value))
 
 let table_name = function
   | Area -> "areas"
@@ -326,7 +326,7 @@ let load_raw db kind =
       | _ -> Some (decode_fn idx)
     in
     let get_opt_id = get_opt (Sql.column_int64 row) in
-    let get_opt_date = get_opt (fun idx -> Date.of_string (Sql.column_text row idx)) in
+    let get_opt_date = get_opt (fun idx -> Calendar_date.of_string (Sql.column_text row idx)) in
     let id = get_id "id" in
     let name = get_text "name" in
     let notes = get_text "notes" in

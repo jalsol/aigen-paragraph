@@ -1,4 +1,5 @@
-open! Core
+open! Base
+open! Stdio
 open Paragraph_workspace
 open Workspace
 
@@ -81,8 +82,8 @@ let%test_unit "settings persist across reopen" =
 
 let%test_unit "all record types round-trip and keep their identities after reassignment" =
   with_workspace (fun path ->
-    let day = Some (Date.of_string "2026-12-06") in
-    let following = Some (Date.of_string "2026-12-07") in
+    let day = Some (Calendar_date.of_string "2026-12-06") in
+    let following = Some (Calendar_date.of_string "2026-12-07") in
     let records =
       connect path (fun db ->
         let area =

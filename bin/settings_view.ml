@@ -1,4 +1,4 @@
-open! Core
+open! Base
 open Ui_helpers
 
 let create (state : App_state.t) ~packing =
@@ -8,7 +8,7 @@ let create (state : App_state.t) ~packing =
   let box =
     GPack.vbox ~spacing:8 ~border_width:14 ~packing:scroll#add_with_viewport ()
   in
-  let data_dir = Filename.dirname state.db_path in
+  let data_dir = Stdlib.Filename.dirname state.db_path in
   let md_dir = notes_dir data_dir in
   ignore (heading box "Data Folder");
   let path_label = label box ("Database: " ^ state.db_path) in

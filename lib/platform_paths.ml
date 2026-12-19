@@ -1,4 +1,4 @@
-open! Core
+open! Base
 
 let abs_env ~is_relative ~getenv name =
   match getenv name with

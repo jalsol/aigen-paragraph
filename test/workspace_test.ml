@@ -1,4 +1,5 @@
-open! Core
+open! Base
+open! Stdio
 open Paragraph_workspace.Workspace
 
 let%expect_test "same-named records have distinct identities" =

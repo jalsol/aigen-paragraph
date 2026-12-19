@@ -1,4 +1,4 @@
-open! Core
+open! Base
 open Paragraph_workspace
 open Workspace
 open Ui_helpers

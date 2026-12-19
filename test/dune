@@ -1,5 +1,5 @@
 (library
  (name paragraph_tests)
- (libraries paragraph_workspace sqlite3 core)
+ (libraries paragraph_workspace sqlite3 base stdio)
  (inline_tests)
  (preprocess (pps ppx_jane ppx_expect)))

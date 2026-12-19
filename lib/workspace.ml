@@ -1,4 +1,4 @@
-open! Core
+open! Base
 
 let application_name = String.capitalize "paragraph"
 
@@ -193,8 +193,8 @@ type area =
   ; category : string
   ; completed : bool
   ; archived : bool
-  ; start_date : Date.t option
-  ; due_date : Date.t option
+  ; start_date : Calendar_date.t option
+  ; due_date : Calendar_date.t option
   ; notes : string
   ; created_at : string
   ; updated_at : string
@@ -205,8 +205,8 @@ type project =
   { id : id
   ; name : string
   ; area_id : id option
-  ; start_date : Date.t option
-  ; due_date : Date.t option
+  ; start_date : Calendar_date.t option
+  ; due_date : Calendar_date.t option
   ; completed : bool
   ; archived : bool
   ; notes : string
@@ -219,8 +219,8 @@ type task =
   { id : id
   ; name : string
   ; project_id : id option
-  ; start_date : Date.t option
-  ; due_date : Date.t option
+  ; start_date : Calendar_date.t option
+  ; due_date : Calendar_date.t option
   ; urgency : Urgency.t
   ; energy : Energy.t
   ; completed : bool

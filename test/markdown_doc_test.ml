@@ -1,4 +1,5 @@
-open! Core
+open! Base
+open! Stdio
 open Paragraph_workspace
 open Markdown_doc
 

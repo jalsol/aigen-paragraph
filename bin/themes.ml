@@ -1,4 +1,4 @@
-open! Core
+open! Base
 
 type rgb = float * float * float
 

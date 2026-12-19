@@ -11,7 +11,8 @@
  (synopsis "Local desktop task and reference workspace")
  (depends
   (ocaml (>= 5.4.0))
-  core
+  base
+  stdio
   ppx_jane
   (ppx_expect :with-test)
   lablgtk3
