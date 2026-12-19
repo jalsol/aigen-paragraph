@@ -4,6 +4,12 @@
 
 The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Paragraph (C++)](https://github.com/YangTuanAnh/paragraph_cpp)
 
+## How it was built
+
+- **Planning** used the OpenSpec skills with **GPT-6.2 Astra (high)**.
+- **Implementation** used **GPT-6.2 Sol (light)**.
+- **Refinement & polish** (tab theming, hierarchy indicator, spec archiving, and screenshots) used **Gemini 4 Helium (high)**.
+
 ## Screenshots
 
 ### Task workspace
@@ -24,15 +30,15 @@ The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Pa
 
 ## Getting started
 
-The project is tested with OCaml 5.4.0 and Dune 3.21. The examples use an opam switch named `paragraph-5.4`. If you already have a switch with OCaml 5.4.0, substitute its name in the commands. On Linux, install the GTK 3, Cairo, and SQLite development packages for your distribution. Then install the OCaml dependencies and launch the app from the repository root.
+The project is tested with OCaml 5.4.0 and Dune 3.21. On Linux, install the GTK 3, Cairo, and SQLite development packages for your distribution, then activate an OCaml 5.4.0 opam switch and run from the repository root:
 
 ```sh
-# Create the switch if you don't already have it.
-opam switch create paragraph-5.4 5.4.0
+opam switch create 5.4.0   # skip if you already have one
+eval $(opam env)
 
-opam install --switch=paragraph-5.4 . --deps-only --with-test
-opam exec --switch=paragraph-5.4 -- dune build
-opam exec --switch=paragraph-5.4 -- dune exec paragraph
+opam install . --deps-only --with-test
+dune build
+dune exec paragraph
 ```
 
 ## Architecture
@@ -47,7 +53,7 @@ Paragraph creates a database on first launch and migrates older schemas atomical
 The default path is `$XDG_DATA_HOME/paragraph/workspace.sqlite3`, or `~/.local/share/paragraph/workspace.sqlite3` when `XDG_DATA_HOME` is unset. To open a separate workspace, set `PARAGRAPH_DB` to a writable file path in an existing directory.
 
 ```sh
-PARAGRAPH_DB=/tmp/paragraph-demo.sqlite3 opam exec --switch=paragraph-5.4 -- dune exec paragraph
+PARAGRAPH_DB=/tmp/paragraph-demo.sqlite3 dune exec paragraph
 ```
 
 Importing databases from the original C++ application is outside scope.
@@ -55,8 +61,8 @@ Importing databases from the original C++ application is outside scope.
 ## Testing
 
 ```sh
-opam exec --switch=paragraph-5.4 -- dune runtest
-opam exec --switch=paragraph-5.4 -- dune build @test/e2e/e2e
+dune runtest
+dune build @test/e2e/e2e
 ```
 
 `dune runtest` runs Jane Street expect and inline tests covering workspace rules, typed enums, delete impact, search, `Or_error` persistence, `v1 -> v2 -> v3` migrations, settings persistence, rollback on failed edits/deletes, and unsupported schema rejection. The desktop suite launches Paragraph under Xvfb with a temporary database and exercises record editing, save/delete/inline failure rollback, calendar picking, Linked Projects search and chips, list search and Reset filters, graph dragging/colors/minimap, theme persistence, and restarts.
