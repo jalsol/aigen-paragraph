@@ -69,31 +69,66 @@ let open_date_picker ~parent ~title ~initial ~on_pick =
   dialog#show ()
 ;;
 
+let always_show_image_prop : (Gtk.button, bool) Gobject.property =
+  { Gobject.name = "always-show-image"; conv = Gobject.Data.boolean }
+;;
+
+let set_button_icon (btn : #GButton.button_skel) icon_name =
+  let img = GMisc.image ~icon_name ~icon_size:`MENU () in
+  btn#set_image img#coerce;
+  btn#set_image_position `LEFT;
+  Gobject.set always_show_image_prop (GtkButton.Button.cast btn#as_widget) true
+;;
+
+let button_with_icon (box : GPack.box) text icon_name callback =
+  let widget =
+    GButton.button ~label:text ~packing:(fun widget -> box#pack widget) ()
+  in
+  set_button_icon widget icon_name;
+  ignore (widget#connect#clicked ~callback)
+;;
+
+let icon_button ?packing icon_name ~tooltip callback =
+  let img = GMisc.image ~icon_name ~icon_size:`MENU () in
+  let btn = GButton.button ?packing () in
+  btn#set_image img#coerce;
+  btn#misc#set_tooltip_text tooltip;
+  ignore (btn#connect#clicked ~callback);
+  btn
+;;
+
+let icon_toggle_button ?packing icon_name ~tooltip ~active =
+  let img = GMisc.image ~icon_name ~icon_size:`MENU () in
+  let btn = GButton.toggle_button ~active ?packing () in
+  btn#set_image img#coerce;
+  btn#misc#set_tooltip_text tooltip;
+  btn
+;;
+
 let date_field ~parent (box : GPack.box) title value =
   let caption = label box (title ^ " (YYYY-MM-DD)") in
+  let row = GPack.hbox ~spacing:4 ~packing:(fun widget -> box#pack widget) () in
   let entry =
     GEdit.entry
       ~text:(Option.value_map value ~default:"" ~f:Date.to_string)
-      ~packing:(fun widget -> box#pack widget)
+      ~packing:(fun widget -> row#pack ~expand:true ~fill:true widget)
       ()
   in
   caption#set_mnemonic_widget (Some entry#coerce);
-  let pick =
-    GButton.button
-      ~label:("Pick " ^ String.lowercase title)
-      ~packing:(fun widget -> box#pack widget)
-      ()
-  in
   ignore
-    (pick#connect#clicked ~callback:(fun () ->
-       let initial =
-         match parse_date_string title entry#text with
-         | Ok d -> d
-         | Error _ -> None
-       in
-       open_date_picker ~parent ~title ~initial ~on_pick:(function
-         | None -> entry#set_text ""
-         | Some d -> entry#set_text (Date.to_string d))));
+    (icon_button
+       ~packing:(fun widget -> row#pack widget)
+       "x-office-calendar-symbolic"
+       ~tooltip:("Pick " ^ String.lowercase title)
+       (fun () ->
+          let initial =
+            match parse_date_string title entry#text with
+            | Ok d -> d
+            | Error _ -> None
+          in
+          open_date_picker ~parent ~title ~initial ~on_pick:(function
+            | None -> entry#set_text ""
+            | Some d -> entry#set_text (Date.to_string d))));
   fun () -> parse_date_string title entry#text
 ;;
 
@@ -311,8 +346,7 @@ let database_path () =
     Filename.concat directory "workspace.sqlite3"
 ;;
 
-let open_data_folder dir =
-  mkdir dir;
+let open_target target =
   let sysname = String.lowercase (Core_unix.Utsname.sysname (Core_unix.uname ())) in
   let prog = if String.equal sysname "darwin" then "open" else "xdg-open" in
   (* Double-fork and redirect stdio to /dev/null so no FDs or zombies leak. *)
@@ -328,9 +362,73 @@ let open_data_folder dir =
           Core_unix.dup2 ~src:devnull ~dst:Core_unix.stdout ();
           Core_unix.dup2 ~src:devnull ~dst:Core_unix.stderr ();
           Core_unix.close devnull;
-          never_returns (Core_unix.exec ~prog ~argv:[ prog; dir ] ())
+          never_returns (Core_unix.exec ~prog ~argv:[ prog; target ] ())
         with
         | _ -> Core_unix.exit_immediately 1))
+;;
+
+let open_data_folder dir =
+  mkdir dir;
+  open_target dir
+;;
+
+let open_uri uri = open_target uri
+
+let notes_dir data_dir = Filename.concat data_dir "notes"
+
+let sync_notes_folder ~data_dir records =
+  let root = notes_dir data_dir in
+  let subdirs = [ "areas"; "projects"; "tasks"; "resources" ] in
+  List.iter subdirs ~f:(fun sub -> mkdir (Filename.concat root sub));
+  let entries = Markdown_doc.export_entries records in
+  let keep = Hash_set.create (module String) in
+  List.iter entries ~f:(fun (rel, content) ->
+    let full = Filename.concat root rel in
+    Hash_set.add keep full;
+    Out_channel.write_all full ~data:content);
+  List.iter subdirs ~f:(fun sub ->
+    let dir = Filename.concat root sub in
+    List.iter (Sys_unix.ls_dir dir) ~f:(fun entry ->
+      let full = Filename.concat dir entry in
+      if String.is_suffix entry ~suffix:".md" && not (Hash_set.mem keep full)
+      then (
+        try Core_unix.unlink full with
+        | _ -> ())));
+  root
+;;
+
+let open_notes_folder ~data_dir records =
+  let root = sync_notes_folder ~data_dir records in
+  open_data_folder root
+;;
+
+let confirm_unsaved_notes ~parent ~record_label ~on_save ~on_discard =
+  let dialog =
+    GWindow.dialog
+      ~title:"Unsaved notes"
+      ~parent
+      ~modal:true
+      ~destroy_with_parent:true
+      ()
+  in
+  let body = GPack.vbox ~spacing:8 ~border_width:14 ~packing:dialog#vbox#add () in
+  let msg =
+    label
+      body
+      (Printf.sprintf "You have unsaved notes for \"%s\". Save before continuing?" record_label)
+  in
+  msg#set_line_wrap true;
+  dialog#add_button "Cancel" `CANCEL;
+  dialog#add_button "Discard" `REJECT;
+  dialog#add_button "Save" `OK;
+  ignore
+    (dialog#connect#response ~callback:(fun response ->
+       dialog#destroy ();
+       match response with
+       | `OK -> on_save ()
+       | `REJECT -> on_discard ()
+       | _ -> ()));
+  dialog#show ()
 ;;
 
 let request_delete (state : App_state.t) ~tab key =
@@ -348,13 +446,15 @@ let request_delete (state : App_state.t) ~tab key =
         | Error err ->
           App_state.set_error state tab (App_state.error_text err);
           if Option.equal equal_identity state.selection (Some key)
-          then App_state.select state key;
+          then App_state.select ~force:true state key;
           App_state.refresh_tab state tab
         | Ok () ->
           App_state.set_error state tab "";
           if Option.equal equal_identity state.selection (Some key)
           then (
             state.selection <- None;
+            App_state.clear_notes state;
             state.clear_inspector ());
-          App_state.reload_all state)
+          App_state.reload_all state;
+          state.sync_notes_dir ())
 ;;

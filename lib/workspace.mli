@@ -89,6 +89,7 @@ type area =
   ; archived : bool
   ; start_date : Date.t option
   ; due_date : Date.t option
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -102,6 +103,7 @@ type project =
   ; due_date : Date.t option
   ; completed : bool
   ; archived : bool
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -118,6 +120,7 @@ type task =
   ; completed : bool
   ; inbox : bool
   ; archived : bool
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -130,6 +133,7 @@ type resource =
   ; resource_type : Resource_type.t
   ; source : string
   ; archived : bool
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -145,6 +149,7 @@ type record =
 val kind_label : kind -> string
 val identity : record -> identity
 val name : record -> string
+val notes : record -> string
 val timestamps : record -> string * string
 val new_record : kind -> string -> record
 val areas : record list -> area list

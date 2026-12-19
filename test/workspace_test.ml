@@ -18,6 +18,7 @@ let%expect_test "same-named records have distinct identities" =
       ; due_date = None
       ; completed = false
       ; archived = false
+      ; notes = ""
       ; created_at = ""
       ; updated_at = ""
       }
@@ -171,10 +172,11 @@ let%expect_test "area summaries, workspace resources, search, and delete impact"
   print_s [%sexp (format_delete_impact task_impact : string)];
   print_s
     [%sexp
-      ( matches_search ~query:"  REF  " [ "Check references"; "Draft" ]
-      , matches_search ~query:"xyz" [ "Check references" ]
+      ( matches_search ~query:"  REF  " [ "Check references"; "Draft"; "" ]
+      , matches_search ~query:"quarterly" [ "Check references"; "Draft"; "Quarterly audit" ]
+      , matches_search ~query:"xyz" [ "Check references"; "" ]
       , matches_search ~query:"" [ "Anything" ]
-      : bool * bool * bool )];
+      : bool * bool * bool * bool )];
   print_s
     [%sexp
       (openable_url "https://example.org", openable_url "not a url"
@@ -192,7 +194,7 @@ let%expect_test "area summaries, workspace resources, search, and delete impact"
     "2 projects will be unassigned; 2 resources will be unassigned. Child records will be kept."
     "3 tasks will be unassigned; 2 project-resource links will be removed. Child records will be kept."
     "No other records reference this item."
-    (true false true)
+    (true true false true)
     ((https://example.org) ())
     (11 2)
     |}]

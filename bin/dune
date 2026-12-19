@@ -9,6 +9,7 @@
   ui_helpers
   list_views
   workspace_view
+  markdown_view
   inspector_view
   settings_view
   paragraph)

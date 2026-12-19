@@ -350,13 +350,16 @@ button.link, button.link label {
   background-color: transparent;
   border: none;
 }
-entry, textview, combobox button {
+entry, textview, textview text, combobox button {
   background-image: none;
   background-color: %s;
   color: %s;
   border: 1px solid %s;
 }
-entry:focus {
+textview text {
+  border: none;
+}
+entry:focus, textview:focus {
   border-color: %s;
 }
 calendar, calendar.view {

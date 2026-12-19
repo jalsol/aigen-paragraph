@@ -67,6 +67,22 @@ def action(name, role='button', root=None, require_showing=True):
     time.sleep(0.12)
 
 
+def action_tooltip(tooltip, role='button', root=None):
+    for _ in range(30):
+        scope = A.get_desktop(0) if root is None else root
+        for n in tree(scope):
+            if (
+                n.get_role_name() == role
+                and n.get_state_set().contains(A.StateType.SHOWING)
+                and (n.get_name() == tooltip or n.get_description() == tooltip)
+            ):
+                assert n.do_action(0)
+                time.sleep(0.12)
+                return
+        time.sleep(0.08)
+    raise AssertionError((tooltip, role))
+
+
 def inspector_root():
     for n in tree(A.get_desktop(0)):
         if n.get_role_name() == 'split pane':
@@ -78,6 +94,8 @@ def field(name, value=None, root=None):
     scope = inspector_root() if root is None else root
     label = find(name, 'label', root=scope)
     n = label.get_parent().get_child_at_index(label.get_index_in_parent() + 1)
+    if n.get_role_name() != 'text':
+        n = find_text_entry_in(n, 0)
     assert n.get_role_name() == 'text', n.get_role_name()
     if value is None:
         return A.Text.get_text(n, 0, -1)
@@ -449,7 +467,9 @@ def check_polish_shell_and_graph(database):
     settings_panel = active_tab_panel()
     find(f"Database: {database}", "label", root=settings_panel)
     find(f"Folder: {database.parent}", "label", root=settings_panel)
+    find(f"Markdown notes: {database.parent / 'notes'}", "label", root=settings_panel)
     find("Open Data Folder", "button", root=settings_panel)
+    find("Open Notes Folder", "button", root=settings_panel)
 
 
 def check_persisted_theme_and_reset_light():
@@ -523,7 +543,7 @@ def check_completion_filters_navigation_and_delete(database):
     action("Work", "button", root=insp, require_showing=False)
     assert field("Name") == "Work"
     field("Category", "Engineering")
-    action("Pick due date", root=insp)
+    action_tooltip("Pick due date", root=insp)
     action("OK")
     action("Save")
     insp = inspector_root()
@@ -592,6 +612,153 @@ def check_completion_filters_navigation_and_delete(database):
         ]
 
 
+def scrolled_textviews(root):
+    result = []
+    for n in tree(root):
+        if (
+            n.get_role_name() == "text"
+            and n.get_state_set().contains(A.StateType.SHOWING)
+            and n.get_parent() is not None
+            and n.get_parent().get_role_name() == "scroll pane"
+        ):
+            result.append(n)
+    return result
+
+
+def wait_scrolled_textview(root, idx=0):
+    for _ in range(30):
+        views = scrolled_textviews(root)
+        if len(views) > idx:
+            return views[idx]
+        time.sleep(0.08)
+    raise AssertionError(f"Expected scrolled textview {idx} under {root.get_name()!r}")
+
+
+def check_markdown_editor_create_and_sync(database, close_window):
+    tab("Tasks")
+    tasks_panel = active_tab_panel()
+    if showing("Done: Yes", "button", root=tasks_panel):
+        action("Done: Yes", root=tasks_panel)
+        action("Done: All", root=tasks_panel)
+    action("New task")
+    field("Name", "Write spec")
+    insp = inspector_root()
+    insp_src = wait_scrolled_textview(insp, 0)
+    assert insp_src.set_text_contents("Initial quarterly audit")
+    time.sleep(0.15)
+    find("*Unsaved", "label", root=insp)
+    action_tooltip("Open in Editor tab", "button", root=insp)
+    time.sleep(0.15)
+    editor_panel = active_tab_panel()
+    editor_src = wait_scrolled_textview(editor_panel, 0)
+    assert A.Text.get_text(editor_src, 0, -1) == "Initial quarterly audit"
+    find("*Unsaved", "label", root=editor_panel)
+    # Save new task via Inspector Save button (persists notes with record)
+    action("Save", "button", root=inspector_root())
+    time.sleep(0.2)
+    assert not showing("*Unsaved", "label", root=editor_panel)
+    # Use toolbar to toggle Heading formatting in Editor tab
+    editor_src = wait_scrolled_textview(editor_panel, 0)
+    assert editor_src.set_text_contents("Launch plan")
+    time.sleep(0.15)
+    find("*Unsaved", "label", root=editor_panel)
+    action("H", "button", root=editor_panel)
+    time.sleep(0.25)
+    assert A.Text.get_text(editor_src, 0, -1) == "# Launch plan"
+    # Check Split preview renders heading text without raw "# "
+    preview = wait_scrolled_textview(editor_panel, 1)
+    preview_text = A.Text.get_text(preview, 0, -1)
+    assert "Launch plan" in preview_text
+    assert not preview_text.startswith("# ")
+    # Save failure preserves draft and *Unsaved
+    assert editor_src.set_text_contents("# Quarterly audit\n- [ ] Ship v4")
+    time.sleep(0.15)
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "CREATE TRIGGER fail_notes_save BEFORE UPDATE OF notes ON tasks "
+            "BEGIN SELECT RAISE(ABORT, 'notes blocked'); END"
+        )
+        action("Save", "button", root=editor_panel)
+        time.sleep(0.15)
+        find_substr("notes blocked", "label", root=editor_panel)
+        assert A.Text.get_text(editor_src, 0, -1) == "# Quarterly audit\n- [ ] Ship v4"
+        find("*Unsaved", "label", root=editor_panel)
+        db.execute("DROP TRIGGER fail_notes_save")
+    # Explicit save via File -> Save Notes clears *Unsaved
+    action("File", "menu")
+    action("Save Notes", "menu item", require_showing=False)
+    time.sleep(0.2)
+    assert not showing("*Unsaved", "label", root=editor_panel)
+    # Verify Preview mode renders task checkbox and Edit/Split/Preview toggles work
+    action_tooltip("Preview only", "toggle button", root=editor_panel)
+    time.sleep(0.25)
+    preview = wait_scrolled_textview(editor_panel, 0)
+    preview_text = A.Text.get_text(preview, 0, -1)
+    assert "Quarterly audit" in preview_text
+    assert "☐" in preview_text
+    # Theme switch while viewing Markdown preview
+    action("Theme", "menu")
+    action("Dracula", "radio menu item", require_showing=False)
+    time.sleep(0.2)
+    action("Theme", "menu")
+    action("Light", "radio menu item", require_showing=False)
+    time.sleep(0.2)
+    action_tooltip("Split view", "toggle button", root=editor_panel)
+    time.sleep(0.15)
+    # Search by notes text on Tasks tab
+    tab("Tasks")
+    tasks_panel = active_tab_panel()
+    search = find_text_entry_in(tasks_panel, 0)
+    assert search.set_text_contents("quarterly")
+    time.sleep(0.15)
+    find("Write spec", "button", root=tasks_panel)
+    assert not showing("Check references", "button", root=tasks_panel)
+    assert search.set_text_contents("")
+    time.sleep(0.15)
+    find("Check references", "button", root=tasks_panel)
+    # Unsaved-changes guard on record switch: Cancel preserves draft, Discard proceeds
+    insp = inspector_root()
+    insp_src = wait_scrolled_textview(insp, 0)
+    assert insp_src.set_text_contents("Temporary unsaved edit")
+    time.sleep(0.15)
+    find("*Unsaved", "label", root=insp)
+    action("Check references", "button", root=tasks_panel)
+    dlg = find("Unsaved notes", "dialog")
+    action("Cancel", "button", root=dlg)
+    time.sleep(0.15)
+    assert field("Name") == "Write spec"
+    assert A.Text.get_text(wait_scrolled_textview(inspector_root(), 0), 0, -1) == "Temporary unsaved edit"
+    # Unsaved-changes guard on window close: Cancel keeps window alive
+    info = subprocess.check_output(["xwininfo", "-name", "Paragraph"], text=True)
+    window_id = info.split("Window id:", 1)[1].split()[0]
+    subprocess.run([close_window, window_id], check=True)
+    dlg = find("Unsaved notes", "dialog")
+    action("Cancel", "button", root=dlg)
+    time.sleep(0.15)
+    assert field("Name") == "Write spec"
+    # Discard allows switching to another record and preserves saved notes on Write spec
+    action("Check references", "button", root=tasks_panel)
+    dlg = find("Unsaved notes", "dialog")
+    action("Discard", "button", root=dlg)
+    time.sleep(0.15)
+    assert field("Name") == "Check references"
+
+
+def check_markdown_notes_persisted(database):
+    tab("Tasks")
+    action("Write spec", "button", root=active_tab_panel())
+    insp_src = wait_scrolled_textview(inspector_root(), 0)
+    assert A.Text.get_text(insp_src, 0, -1) == "# Quarterly audit\n- [ ] Ship v4"
+    with sqlite3.connect(database) as db:
+        rows = db.execute("SELECT name, notes FROM tasks WHERE name='Write spec'").fetchall()
+        assert rows == [("Write spec", "# Quarterly audit\n- [ ] Ship v4")]
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        assert version == 4
+    md_files = list((database.parent / "notes" / "tasks").glob("*-write-spec.md"))
+    assert len(md_files) == 1, md_files
+    assert md_files[0].read_text() == "# Quarterly audit\n- [ ] Ship v4"
+
+
 def run_desktop(executable, database, close_window, *scenarios):
     env = dict(os.environ, PARAGRAPH_DB=str(database))
     with subprocess.Popen([executable], env=env) as app:
@@ -637,6 +804,13 @@ def main():
             database,
             close_window,
             partial(check_completion_filters_navigation_and_delete, database),
+            partial(check_markdown_editor_create_and_sync, database, close_window),
+        )
+        run_desktop(
+            executable,
+            database,
+            close_window,
+            partial(check_markdown_notes_persisted, database),
         )
 
 

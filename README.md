@@ -16,6 +16,10 @@ The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Pa
 
 ![Paragraph's Workspace tab showing the Inbox, Next Actions, project progress, and a task inspector](docs/screenshots/workspace.png)
 
+### Markdown editor
+
+![Paragraph's Editor tab in split mode with the icon-only formatting toolbar, rendered Markdown preview, and synced task inspector](docs/screenshots/editor.png)
+
 ### Relationship graph
 
 ![Paragraph's Graph tab showing a shared resource linked to two projects, with the resource inspector open](docs/screenshots/graph.png)
@@ -23,10 +27,11 @@ The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Pa
 ## Features
 
 - **Workspace overview**: Two-column layout with **Inbox** and **Next Actions** (two-way completion toggles, urgency/energy indicators with tooltips, right-click delete), **Project progress** bars, active **Areas** summaries (`projects • tasks`), and active **Resources**.
-- **Areas, Projects, Tasks, and Resources tables**: Multi-column tables with live text search, tri-state filters (`Done`, `Inbox`, `Archived`), empty-state **Reset filters**, inline status and enum updates with rollback on failure, clickable parent jump links, right-click context menus, and clickable hyperlinks for `URL` resources.
+- **Areas, Projects, Tasks, and Resources tables**: Multi-column tables with live text search (matching `name`, `notes`, and record-specific fields), tri-state filters (`Done`, `Inbox`, `Archived`), empty-state **Reset filters**, inline status and enum updates with rollback on failure, clickable parent jump links, right-click context menus, and clickable hyperlinks for `URL` resources.
 - **Inspector & Linked Projects**: Structured selectors for Urgency, Energy, and Resource Type; `YYYY-MM-DD` date entries paired with a calendar picker; **Linked projects** with count badge, removable project chips, live search, and area-grouped picker; cross-navigation (Area -> Resources/Projects/Tasks; Project -> Tasks; Task -> Hierarchy); quick-open URL links; record ID and timestamps; and **Delete** confirmation with impact preview.
 - **Relationship graph**: Type color-coded node cards (Area, Project, Task, Resource), theme-aware edges (solid ownership links, dashed project-resource attachment links), drag repositioning with **Reset layout**, and a pannable minimap.
-- **Menu bar, themes & Settings**: `File -> Quit` (`Ctrl+Q`), `Window -> Inspector` (`Ctrl+I`), 13 persisted color themes (`Light`, `Dark`, `Classic`, `Spectrum`, `Forest Green`, `Amethyst`, `Sapphire`, `Amber Yellow`, `Crimson Vesuvius`, `Rose Quartz`, `Dracula`, `Catppuccin Mocha`, `Gruvbox Hard`), startup window icon, and a **Settings** tab showing the database path with **Open Data Folder**.
+- **Markdown editor & notes**: All four record types (`Area`, `Project`, `Task`, `Resource`) support persisted Markdown `notes` (schema v4, parsed via `cmarkit` with CommonMark + GFM tables, strikethrough, task lists, and autolinks). A compact `Edit | Preview` editor with **Expand** lives inside the Inspector sidebar, sharing a live buffer with the dedicated **Editor** tab (`Edit | Split | Preview`, icon-only formatting toolbar, clickable validated `http(s)`/`mailto:` links, explicit `Save` / `Ctrl+S`, `*Unsaved` indicator, inline error recovery, and `Save | Discard | Cancel` guards on record switch and window close). Saved non-empty notes are mirrored as `.md` files under `<data_dir>/notes/{areas,projects,tasks,resources}/` and can be opened directly in the file manager via **Open Notes Folder** (`Settings` or `Editor` tab).
+- **Menu bar, themes & Settings**: `File -> Save Notes` (`Ctrl+S`), `File -> Quit` (`Ctrl+Q`), `Window -> Inspector` (`Ctrl+I`), 13 persisted color themes (`Light`, `Dark`, `Classic`, `Spectrum`, `Forest Green`, `Amethyst`, `Sapphire`, `Amber Yellow`, `Crimson Vesuvius`, `Rose Quartz`, `Dracula`, `Catppuccin Mocha`, `Gruvbox Hard`) applied across widgets, editor/preview tags, and the graph canvas, startup window icon, and a **Settings** tab showing the database path and Markdown notes folder with **Open Data Folder** and **Open Notes Folder**.
 
 ## Getting started
 
@@ -43,8 +48,8 @@ dune exec paragraph
 
 ## Architecture
 
-- `lib/` (`paragraph_workspace`): Display-independent domain model (`workspace.mli`, `workspace.ml`) with `O(N)` summaries and delete impact analysis, SQLite persistence (`store.mli`, `store.ml`) returning `Or_error.t` with column-name row decoding, and build-time embedded SQL migrations (`lib/migrations/*.sql` + `lib/gen_migrations.ml`).
-- `bin/`: Modular GTK 3 / Cairo desktop UI (`app_state.ml`, `ui_helpers.ml`, `list_views.ml`, `workspace_view.ml`, `inspector_view.ml`, `settings_view.ml`, `themes.ml`, `graph_view.ml`, `paragraph.ml`).
+- `lib/` (`paragraph_workspace`): Display-independent domain model (`workspace.mli`, `workspace.ml`) with `O(N)` summaries and delete impact analysis, Markdown lowering and toolbar edit helpers (`markdown_doc.mli`, `markdown_doc.ml`, backed by `cmarkit`), SQLite persistence (`store.mli`, `store.ml`) returning `Or_error.t` with column-name row decoding, and build-time embedded SQL migrations (`lib/migrations/*.sql` + `lib/gen_migrations.ml`).
+- `bin/`: Modular GTK 3 / Cairo desktop UI (`app_state.ml`, `ui_helpers.ml`, `list_views.ml`, `workspace_view.ml`, `markdown_view.ml`, `inspector_view.ml`, `settings_view.ml`, `themes.ml`, `graph_view.ml`, `paragraph.ml`).
 
 ## Workspace data & migrations
 
@@ -65,6 +70,6 @@ dune runtest
 dune build @test/e2e/e2e
 ```
 
-`dune runtest` runs Jane Street expect and inline tests covering workspace rules, typed enums, delete impact, search, `Or_error` persistence, `v1 -> v2 -> v3` migrations, settings persistence, rollback on failed edits/deletes, and unsupported schema rejection. The desktop suite launches Paragraph under Xvfb with a temporary database and exercises record editing, save/delete/inline failure rollback, calendar picking, Linked Projects search and chips, list search and Reset filters, graph dragging/colors/minimap, theme persistence, and restarts.
+`dune runtest` runs Jane Street expect and inline tests covering workspace rules, typed enums, delete impact, search (including `notes`), Markdown lowering and toolbar helpers, `Or_error` persistence, `v1 -> v2 -> v3 -> v4` migrations, settings persistence, rollback on failed edits/notes updates/deletes, and unsupported schema rejection. The desktop suite launches Paragraph under Xvfb with a temporary database and exercises record editing, save/delete/inline failure rollback, calendar picking, Linked Projects search and chips, list search and Reset filters, Markdown notes sync/toolbar/preview/explicit save/unsaved guards, graph dragging/colors/minimap, theme persistence, and restarts.
 
 The desktop suite requires `xvfb-run` with `xauth`, `dbus-run-session`, `at-spi2-registryd`, `xwininfo`, X11 and XTest libraries, a C compiler with X11 development headers, and Python 3 with PyGObject and the AT-SPI and GTK 3 introspection bindings. It uses `/usr/bin/python3` by default. Set `PARAGRAPH_TEST_PYTHON` to use another interpreter with those bindings.

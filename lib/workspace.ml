@@ -195,6 +195,7 @@ type area =
   ; archived : bool
   ; start_date : Date.t option
   ; due_date : Date.t option
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -208,6 +209,7 @@ type project =
   ; due_date : Date.t option
   ; completed : bool
   ; archived : bool
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -224,6 +226,7 @@ type task =
   ; completed : bool
   ; inbox : bool
   ; archived : bool
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -236,6 +239,7 @@ type resource =
   ; resource_type : Resource_type.t
   ; source : string
   ; archived : bool
+  ; notes : string
   ; created_at : string
   ; updated_at : string
   }
@@ -262,6 +266,13 @@ let name = function
   | Resource_record resource -> resource.name
 ;;
 
+let notes = function
+  | Area_record area -> area.notes
+  | Project_record project -> project.notes
+  | Task_record task -> task.notes
+  | Resource_record resource -> resource.notes
+;;
+
 let timestamps = function
   | Area_record area -> area.created_at, area.updated_at
   | Project_record project -> project.created_at, project.updated_at
@@ -280,6 +291,7 @@ let new_record kind name =
       ; archived = false
       ; start_date = None
       ; due_date = None
+      ; notes = ""
       ; created_at = ""
       ; updated_at = ""
       }
@@ -292,6 +304,7 @@ let new_record kind name =
       ; due_date = None
       ; completed = false
       ; archived = false
+      ; notes = ""
       ; created_at = ""
       ; updated_at = ""
       }
@@ -307,6 +320,7 @@ let new_record kind name =
       ; completed = false
       ; inbox = true
       ; archived = false
+      ; notes = ""
       ; created_at = ""
       ; updated_at = ""
       }
@@ -318,6 +332,7 @@ let new_record kind name =
       ; resource_type = Resource_type.None
       ; source = ""
       ; archived = false
+      ; notes = ""
       ; created_at = ""
       ; updated_at = ""
       }

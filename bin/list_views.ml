@@ -42,7 +42,7 @@ let make_list_tab
     GPack.vbox ~spacing:8 ~border_width:14 ~packing:scroll#add_with_viewport ()
   in
   let bar = GPack.hbox ~spacing:6 ~packing:(fun w -> root#pack w) () in
-  button bar ("New " ^ String.lowercase (kind_label kind)) (fun () ->
+  button_with_icon bar ("New " ^ String.lowercase (kind_label kind)) "list-add-symbolic" (fun () ->
     App_state.open_new state kind);
   let search_entry =
     GEdit.entry
@@ -80,7 +80,7 @@ let make_list_tab
        ignore (label table_host empty_msg);
        if not (List.is_empty (App_state.records_of_kind state kind))
        then
-         button table_host "Reset filters" (fun () ->
+         button_with_icon table_host "Reset filters" "edit-clear-symbolic" (fun () ->
            App_state.reset_filters state tab;
            search_entry#set_text filters.search;
            rebuild_bar_and_rows ())
@@ -149,7 +149,7 @@ let create_areas (state : App_state.t) ~packing =
         List.filter (areas state.snapshot.records) ~f:(fun (a : area) ->
           Tri_state.matches f.done_filter a.completed
           && Tri_state.matches f.archived_filter a.archived
-          && matches_search ~query:f.search [ a.name; a.category ]))
+          && matches_search ~query:f.search [ a.name; a.category; a.notes ]))
       ~render_row:(fun ~table ~row ~on_error ~on_ok (area : area) ->
         let open_btn = GButton.button ~label:area.name () in
         ignore
@@ -214,7 +214,7 @@ let create_projects (state : App_state.t) ~packing =
           in
           Tri_state.matches f.done_filter p.completed
           && Tri_state.matches f.archived_filter p.archived
-          && matches_search ~query:f.search [ p.name; area_name ]))
+          && matches_search ~query:f.search [ p.name; area_name; p.notes ]))
       ~render_row:(fun ~table ~row ~on_error ~on_ok (project : project) ->
         let open_btn = GButton.button ~label:project.name () in
         ignore
@@ -299,7 +299,7 @@ let create_tasks (state : App_state.t) ~packing =
           Tri_state.matches f.done_filter t.completed
           && Tri_state.matches f.inbox_filter t.inbox
           && Tri_state.matches f.archived_filter t.archived
-          && matches_search ~query:f.search [ t.name; proj_name ]))
+          && matches_search ~query:f.search [ t.name; proj_name; t.notes ]))
       ~render_row:(fun ~table ~row ~on_error ~on_ok (task : task) ->
         let open_btn = GButton.button ~label:task.name () in
         ignore
@@ -390,7 +390,7 @@ let create_resources (state : App_state.t) ~packing =
             |> Option.value_map ~default:"" ~f:(fun (a : area) -> a.name)
           in
           Tri_state.matches f.archived_filter r.archived
-          && matches_search ~query:f.search [ r.name; r.source; area_name ]))
+          && matches_search ~query:f.search [ r.name; r.source; area_name; r.notes ]))
       ~render_row:(fun ~table ~row ~on_error ~on_ok (resource : resource) ->
         let open_btn = GButton.button ~label:resource.name () in
         ignore

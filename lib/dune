@@ -12,6 +12,6 @@
 
 (library
  (name paragraph_workspace)
- (modules workspace store migrations)
- (libraries core sqlite3)
+ (modules workspace store migrations markdown_doc)
+ (libraries core sqlite3 cmarkit)
  (preprocess (pps ppx_jane)))

@@ -148,27 +148,29 @@ let table_name = function
 let fields = function
   | Area_record a ->
     ( "areas"
-    , "name,category,done,archived,start_date,due_date"
+    , "name,category,done,archived,start_date,due_date,notes"
     , [ text a.name
       ; text a.category
       ; flag a.completed
       ; flag a.archived
       ; date a.start_date
       ; date a.due_date
+      ; text a.notes
       ] )
   | Project_record p ->
     ( "projects"
-    , "name,area_id,start_date,due_date,done,archived"
+    , "name,area_id,start_date,due_date,done,archived,notes"
     , [ text p.name
       ; optional id p.area_id
       ; date p.start_date
       ; date p.due_date
       ; flag p.completed
       ; flag p.archived
+      ; text p.notes
       ] )
   | Task_record t ->
     ( "tasks"
-    , "name,project_id,start_date,due_date,urgency,energy,completed,inbox,archived"
+    , "name,project_id,start_date,due_date,urgency,energy,completed,inbox,archived,notes"
     , [ text t.name
       ; optional id t.project_id
       ; date t.start_date
@@ -178,15 +180,17 @@ let fields = function
       ; flag t.completed
       ; flag t.inbox
       ; flag t.archived
+      ; text t.notes
       ] )
   | Resource_record r ->
     ( "resources"
-    , "name,area_id,resource_type,source,archived"
+    , "name,area_id,resource_type,source,archived,notes"
     , [ text r.name
       ; optional id r.area_id
       ; text (Resource_type.to_string r.resource_type)
       ; text r.source
       ; flag r.archived
+      ; text r.notes
       ] )
 ;;
 
@@ -305,6 +309,10 @@ let set_resource_type db resource_id value =
   set_field db Resource "resource_type" resource_id (text (Resource_type.to_string value))
 ;;
 
+let set_notes db kind record_id value =
+  set_field db kind "notes" record_id (text value)
+;;
+
 let load_raw db kind =
   let table, columns, _ = fields (new_record kind "") in
   let decode row col =
@@ -321,6 +329,7 @@ let load_raw db kind =
     let get_opt_date = get_opt (fun idx -> Date.of_string (Sql.column_text row idx)) in
     let id = get_id "id" in
     let name = get_text "name" in
+    let notes = get_text "notes" in
     let created_at = get_text "created_at" in
     let updated_at = get_text "updated_at" in
     match kind with
@@ -333,6 +342,7 @@ let load_raw db kind =
         ; archived = get_bool "archived"
         ; start_date = get_opt_date "start_date"
         ; due_date = get_opt_date "due_date"
+        ; notes
         ; created_at
         ; updated_at
         }
@@ -345,6 +355,7 @@ let load_raw db kind =
         ; due_date = get_opt_date "due_date"
         ; completed = get_bool "done"
         ; archived = get_bool "archived"
+        ; notes
         ; created_at
         ; updated_at
         }
@@ -360,6 +371,7 @@ let load_raw db kind =
         ; completed = get_bool "completed"
         ; inbox = get_bool "inbox"
         ; archived = get_bool "archived"
+        ; notes
         ; created_at
         ; updated_at
         }
@@ -371,6 +383,7 @@ let load_raw db kind =
         ; resource_type = Resource_type.of_string (get_text "resource_type")
         ; source = get_text "source"
         ; archived = get_bool "archived"
+        ; notes
         ; created_at
         ; updated_at
         }

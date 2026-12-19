@@ -44,6 +44,7 @@ let%test_unit "fresh workspaces enable foreign keys on every connection" =
           ; due_date = None
           ; completed = false
           ; archived = false
+          ; notes = ""
           ; created_at = ""
           ; updated_at = ""
           }
@@ -92,6 +93,7 @@ let%test_unit "all record types round-trip and keep their identities after reass
           ; archived = true
           ; start_date = day
           ; due_date = following
+          ; notes = "# Work\nQuarterly audit"
           ; created_at = ""
           ; updated_at = ""
           }
@@ -105,6 +107,7 @@ let%test_unit "all record types round-trip and keep their identities after reass
           ; due_date = following
           ; completed = true
           ; archived = true
+          ; notes = "Project notes"
           ; created_at = ""
           ; updated_at = ""
           }
@@ -127,6 +130,7 @@ let%test_unit "all record types round-trip and keep their identities after reass
           ; completed = true
           ; inbox = true
           ; archived = true
+          ; notes = "- [x] Verified"
           ; created_at = ""
           ; updated_at = ""
           }
@@ -139,6 +143,7 @@ let%test_unit "all record types round-trip and keep their identities after reass
           ; resource_type = Resource_type.Url
           ; source = "https://example.org"
           ; archived = true
+          ; notes = "Reference link"
           ; created_at = ""
           ; updated_at = ""
           }
@@ -185,7 +190,7 @@ let%test_unit "all record types round-trip and keep their identities after reass
         [ Area_record { area with category = "Shared" } ]))
 ;;
 
-let%test_unit "v1 database migrates atomically through v2 to v3 preserving rows and links" =
+let%test_unit "v1 database migrates atomically through v2 and v3 to v4 preserving rows and links" =
   with_workspace (fun path ->
     let raw = Sqlite3.db_open path in
     Exn.protect
@@ -237,22 +242,26 @@ PRAGMA user_version = 1;
        | [ Area_record a ] ->
          [%test_eq: string] a.name "Work";
          [%test_eq: bool] a.completed false;
-         [%test_eq: bool] a.archived false
+         [%test_eq: bool] a.archived false;
+         [%test_eq: string] a.notes ""
        | _ -> failwith "Expected migrated area");
       (match ok_exn (Store.load db Project) with
        | [ Project_record p ] ->
          [%test_eq: string] p.name "Draft";
-         [%test_eq: bool] p.completed false
+         [%test_eq: bool] p.completed false;
+         [%test_eq: string] p.notes ""
        | _ -> failwith "Expected migrated project");
       (match ok_exn (Store.load db Task) with
        | [ Task_record t ] ->
          [%test_eq: Urgency.t] t.urgency Urgency.High;
-         [%test_eq: Energy.t] t.energy Energy.None
+         [%test_eq: Energy.t] t.energy Energy.None;
+         [%test_eq: string] t.notes ""
        | _ -> failwith "Expected migrated task");
       match ok_exn (Store.load db Resource) with
       | [ Resource_record r ] ->
         [%test_eq: Resource_type.t] r.resource_type Resource_type.Url;
-        [%test_eq: bool] r.archived false
+        [%test_eq: bool] r.archived false;
+        [%test_eq: string] r.notes ""
       | _ -> failwith "Expected migrated resource");
     let raw = Sqlite3.db_open path in
     Exn.protect
@@ -260,7 +269,7 @@ PRAGMA user_version = 1;
       ~f:(fun () ->
         let stmt = Sqlite3.prepare raw "PRAGMA user_version" in
         assert (Poly.equal (Sqlite3.step stmt) Sqlite3.Rc.ROW);
-        [%test_eq: int] (Sqlite3.column_int stmt 0) 3;
+        [%test_eq: int] (Sqlite3.column_int stmt 0) 4;
         ignore (Sqlite3.finalize stmt)))
 ;;
 
@@ -378,6 +387,7 @@ let%test_unit "saved assignments drive graph edges after moving and clearing a t
           ; due_date = None
           ; completed = false
           ; archived = false
+          ; notes = ""
           ; created_at = ""
           ; updated_at = ""
           }
@@ -391,6 +401,7 @@ let%test_unit "saved assignments drive graph edges after moving and clearing a t
           ; resource_type = Resource_type.None
           ; source = ""
           ; archived = false
+          ; notes = ""
           ; created_at = ""
           ; updated_at = ""
           }
@@ -493,4 +504,92 @@ let%test_unit "completing and inline updates preserve newer concurrent edits" =
       [%test_eq: record list]
         (strip_all snapshot.records)
         [ Task_record { edited with completed = false; energy = Energy.Hard } ]))
+;;
+
+let%test_unit "v3 database migrates atomically to v4 and preserves app_settings" =
+  with_workspace (fun path ->
+    let raw = Sqlite3.db_open path in
+    Exn.protect
+      ~finally:(fun () -> ignore (Sqlite3.db_close raw))
+      ~f:(fun () ->
+        let sql =
+          {|
+CREATE TABLE areas (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT, due_date TEXT,
+  created_at TEXT NOT NULL DEFAULT '2026-01-01', updated_at TEXT NOT NULL DEFAULT '2026-01-01'
+);
+CREATE TABLE projects (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  area_id INTEGER REFERENCES areas(id), start_date TEXT, due_date TEXT,
+  done INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT '2026-01-01', updated_at TEXT NOT NULL DEFAULT '2026-01-01'
+);
+CREATE TABLE tasks (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  project_id INTEGER REFERENCES projects(id), start_date TEXT, due_date TEXT,
+  urgency TEXT NOT NULL, energy TEXT NOT NULL, completed INTEGER NOT NULL,
+  inbox INTEGER NOT NULL, archived INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT '2026-01-01', updated_at TEXT NOT NULL DEFAULT '2026-01-01'
+);
+CREATE TABLE resources (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  area_id INTEGER REFERENCES areas(id), resource_type TEXT NOT NULL, source TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT '2026-01-01', updated_at TEXT NOT NULL DEFAULT '2026-01-01'
+);
+CREATE TABLE project_resources (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  resource_id INTEGER NOT NULL REFERENCES resources(id),
+  PRIMARY KEY (project_id, resource_id)
+);
+CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+INSERT INTO areas VALUES (1, 'Work', 'Core', 0, 0, NULL, NULL, '2026-01-01', '2026-01-01');
+INSERT INTO projects VALUES (1, 'Draft', 1, NULL, NULL, 0, 0, '2026-01-01', '2026-01-01');
+INSERT INTO tasks VALUES (1, 'Check', 1, NULL, NULL, 'High', 'Easy', 0, 0, 0, '2026-01-01', '2026-01-01');
+INSERT INTO resources VALUES (1, 'Docs', 1, 'URL', 'https://example.org', 0, '2026-01-01', '2026-01-01');
+INSERT INTO project_resources VALUES (1, 1);
+INSERT INTO app_settings VALUES ('theme', 'Dracula');
+PRAGMA user_version = 3;
+|}
+        in
+        assert (Sqlite3.Rc.is_success (Sqlite3.exec raw sql)));
+    connect path (fun db ->
+      [%test_eq: string option]
+        (ok_exn (Store.get_setting db ~key:"theme"))
+        (Some "Dracula");
+      [%test_eq: (id * id) list] (ok_exn (Store.attachments db)) [ 1L, 1L ];
+      ok_exn (Store.set_notes db Task 1L "# Hello\nBody");
+      match ok_exn (Store.load db Task) with
+      | [ Task_record t ] ->
+        [%test_eq: string] t.notes "# Hello\nBody";
+        [%test_eq: Urgency.t] t.urgency Urgency.High
+      | _ -> failwith "Expected task with saved notes"))
+;;
+
+let%test_unit "set_notes updates only notes and preserves prior text on failure" =
+  with_workspace (fun path ->
+    let task_id =
+      connect path (fun db ->
+        let id = ok_exn (Store.create db (new_record Task "Notes target")) in
+        ok_exn (Store.set_notes db Task id "Initial draft");
+        id)
+    in
+    let raw = Sqlite3.db_open path in
+    Exn.protect
+      ~finally:(fun () -> ignore (Sqlite3.db_close raw))
+      ~f:(fun () ->
+        assert (
+          Sqlite3.Rc.is_success
+            (Sqlite3.exec
+               raw
+               "CREATE TRIGGER fail_notes_update BEFORE UPDATE OF notes ON tasks BEGIN \
+                SELECT RAISE(ABORT, 'notes blocked'); END")));
+    connect path (fun db ->
+      assert (Result.is_error (Store.set_notes db Task task_id "Should not stick"));
+      assert (Result.is_error (Store.set_notes db Task 999L "Missing"));
+      match ok_exn (Store.load db Task) with
+      | [ Task_record t ] -> [%test_eq: string] t.notes "Initial draft"
+      | _ -> failwith "Expected preserved notes"))
 ;;

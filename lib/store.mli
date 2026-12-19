@@ -20,6 +20,7 @@ val set_project_completed : t -> id -> bool -> unit Or_error.t
 val set_project_archived : t -> id -> bool -> unit Or_error.t
 val set_resource_archived : t -> id -> bool -> unit Or_error.t
 val set_resource_type : t -> id -> Resource_type.t -> unit Or_error.t
+val set_notes : t -> kind -> id -> string -> unit Or_error.t
 val load : t -> kind -> record list Or_error.t
 val attach : t -> project_id:id -> resource_id:id -> unit Or_error.t
 val detach : t -> project_id:id -> resource_id:id -> unit Or_error.t

@@ -17,4 +17,5 @@
   (ppx_expect :with-test)
   lablgtk3
   cairo2
-  sqlite3))
+  sqlite3
+  (cmarkit (>= 0.4.0))))

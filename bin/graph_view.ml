@@ -145,7 +145,17 @@ let create ~packing ~selected ~select ~theme =
     GPack.hbox ~spacing:10 ~border_width:6 ~packing:(fun widget -> panel#pack widget) ()
   in
   let reset =
-    GButton.button ~label:"Reset layout" ~packing:(fun widget -> controls#pack widget) ()
+    let btn =
+      GButton.button ~label:"Reset layout" ~packing:(fun widget -> controls#pack widget) ()
+    in
+    let img = GMisc.image ~icon_name:"view-refresh-symbolic" ~icon_size:`MENU () in
+    btn#set_image img#coerce;
+    btn#set_image_position `LEFT;
+    Gobject.set
+      { Gobject.name = "always-show-image"; conv = Gobject.Data.boolean }
+      (GtkButton.Button.cast btn#as_widget)
+      true;
+    btn
   in
   List.iter [ Area; Project; Task; Resource ] ~f:(fun kind ->
     let swatch = GMisc.drawing_area ~packing:(fun w -> controls#pack w) () in

@@ -112,17 +112,28 @@ let build_linked_projects_picker (state : App_state.t) inspector resource_id =
   fun () -> Hash_set.to_list selected_ids
 ;;
 
-let create (state : App_state.t) ~packing =
-  let sidebar = GBin.scrolled_window ~hpolicy:`NEVER ~packing () in
+let create (state : App_state.t) ~(editor : Markdown_view.controller) ~packing =
+  let root = GPack.vbox ~spacing:4 ~packing () in
+  let sidebar =
+    GBin.scrolled_window
+      ~hpolicy:`NEVER
+      ~packing:(fun w -> root#pack ~expand:true ~fill:true w)
+      ()
+  in
   let inspector =
     GPack.vbox ~spacing:4 ~border_width:14 ~packing:sidebar#add_with_viewport ()
   in
+  let footer = GPack.vbox ~spacing:4 ~border_width:10 ~packing:(fun w -> root#pack w) () in
   let clear_to_placeholder () =
+    editor.clear_inspector_hook ();
     clear inspector;
+    clear footer;
     ignore (label inspector "Select a record to edit it.")
   in
   let edit record =
+    editor.clear_inspector_hook ();
     clear inspector;
+    clear footer;
     let kind, id = identity record in
     let is_new = Int64.equal id 0L in
     let tab = tab_for_kind kind in
@@ -164,6 +175,7 @@ let create (state : App_state.t) ~packing =
                    ; due_date
                    ; completed = completed ()
                    ; archived = archived ()
+                   ; notes = App_state.notes_text state
                    })))
       | Project_record project ->
         let start_date =
@@ -187,6 +199,7 @@ let create (state : App_state.t) ~packing =
                    ; due_date
                    ; completed = completed ()
                    ; archived = archived ()
+                   ; notes = App_state.notes_text state
                    })))
       | Task_record task ->
         let start_date =
@@ -232,6 +245,7 @@ let create (state : App_state.t) ~packing =
                    ; completed = completed ()
                    ; inbox = inbox ()
                    ; archived = archived ()
+                   ; notes = App_state.notes_text state
                    })))
       | Resource_record resource ->
         let resource_type =
@@ -259,6 +273,7 @@ let create (state : App_state.t) ~packing =
                ; resource_type = resource_type ()
                ; source = source ()
                ; archived = archived ()
+               ; notes = App_state.notes_text state
                })
     in
     let read_projects =
@@ -268,10 +283,11 @@ let create (state : App_state.t) ~packing =
         build_linked_projects_picker state inspector id
       | _ -> fun () -> []
     in
-    let status = label inspector (if is_new then "" else App_state.get_error state tab) in
+    editor.attach_inspector inspector;
+    let status = label footer (if is_new then "" else App_state.get_error state tab) in
     status#set_line_wrap true;
     let action_row =
-      GPack.hbox ~spacing:8 ~packing:(fun widget -> inspector#pack widget) ()
+      GPack.hbox ~spacing:8 ~packing:(fun widget -> footer#pack widget) ()
     in
     let save_btn =
       GButton.button
@@ -279,37 +295,46 @@ let create (state : App_state.t) ~packing =
         ~packing:(fun widget -> action_row#pack ~expand:true ~fill:true widget)
         ()
     in
-    ignore
-      (save_btn#connect#clicked ~callback:(fun () ->
-         let result =
-           let name = String.strip (read_name ()) in
-           Or_error.bind
-             (if String.is_empty name then Or_error.error_string "Enter a name" else Ok ())
-             ~f:(fun () ->
-               Or_error.bind (read_record name) ~f:(fun updated ->
-                 let saved =
-                   match updated with
-                   | Resource_record resource ->
-                     Store.save_resource state.db resource (read_projects ())
-                   | _ when is_new -> Store.create state.db updated
-                   | _ -> Or_error.map (Store.update state.db updated) ~f:(fun () -> id)
-                 in
-                 Or_error.map saved ~f:(fun saved_id -> kind, saved_id)))
-         in
-         match result with
-         | Error err ->
-           let msg = App_state.error_text err in
-           App_state.set_error state tab msg;
-           status#set_text msg
-         | Ok key ->
-           App_state.set_error state tab "";
-           App_state.reload_all state;
-           App_state.select state key));
+    set_button_icon save_btn "document-save-symbolic";
+    let perform_save () =
+      let saved_notes = App_state.notes_text state in
+      let result =
+        let name = String.strip (read_name ()) in
+        Or_error.bind
+          (if String.is_empty name then Or_error.error_string "Enter a name" else Ok ())
+          ~f:(fun () ->
+            Or_error.bind (read_record name) ~f:(fun updated ->
+              let saved =
+                match updated with
+                | Resource_record resource ->
+                  Store.save_resource state.db resource (read_projects ())
+                | _ when is_new -> Store.create state.db updated
+                | _ -> Or_error.map (Store.update state.db updated) ~f:(fun () -> id)
+              in
+              Or_error.map saved ~f:(fun saved_id -> kind, saved_id)))
+      in
+      match result with
+      | Error err ->
+        let msg = App_state.error_text err in
+        App_state.set_error state tab msg;
+        status#set_text msg;
+        Error err
+      | Ok key ->
+        App_state.set_error state tab "";
+        App_state.mark_notes_saved state saved_notes;
+        App_state.reload_all state;
+        state.sync_notes_dir ();
+        App_state.select ~force:true state key;
+        Ok ()
+    in
+    state.save_inspector_record <- perform_save;
+    ignore (save_btn#connect#clicked ~callback:(fun () -> ignore (perform_save ())));
     if not is_new
     then (
       let del_btn =
         GButton.button ~label:"Delete" ~packing:(fun w -> action_row#pack w) ()
       in
+      set_button_icon del_btn "edit-delete-symbolic";
       ignore
         (del_btn#connect#clicked ~callback:(fun () ->
            request_delete state ~tab (kind, id)));
@@ -390,5 +415,5 @@ let create (state : App_state.t) ~packing =
   state.show_inspector_record <- edit;
   state.clear_inspector <- clear_to_placeholder;
   clear_to_placeholder ();
-  sidebar
+  root
 ;;

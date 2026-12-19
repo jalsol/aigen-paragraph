@@ -59,6 +59,25 @@ let run db ~db_path =
   add_tab "Projects" (List_views.create_projects state);
   add_tab "Tasks" (List_views.create_tasks state);
   add_tab "Resources" (List_views.create_resources state);
+  let editor_label = (GMisc.label ~text:"Editor" ())#coerce in
+  let editor_page = ref 0 in
+  let editor_controller =
+    Markdown_view.create state ~packing:(fun widget ->
+      editor_page := tabs#append_page ~tab_label:editor_label widget)
+  in
+  state.switch_to_editor_tab <- (fun () -> tabs#goto_page !editor_page);
+  state.sync_notes_dir <-
+    (fun () ->
+      let data_dir = Filename.dirname db_path in
+      try ignore (Ui_helpers.sync_notes_folder ~data_dir state.snapshot.records) with
+      | _ -> ());
+  state.prompt_unsaved <-
+    (fun ~record_label ~on_save ~on_discard ->
+      Ui_helpers.confirm_unsaved_notes
+        ~parent:window
+        ~record_label
+        ~on_save
+        ~on_discard);
   let update_graph, redraw_graph =
     let graph_label = (GMisc.label ~text:"Graph" ())#coerce in
     Graph_view.create
@@ -71,17 +90,31 @@ let run db ~db_path =
     (fun () -> update_graph (graph state.snapshot.records state.snapshot.attachments));
   state.redraw_graph <- redraw_graph;
   add_tab "Settings" (Settings_view.create state);
-  let sidebar = Inspector_view.create state ~packing:split#add2 in
-  (* Menu bar: File (Ctrl+Q), Window (Ctrl+I), Theme (persisted) *)
+  let sidebar = Inspector_view.create state ~editor:editor_controller ~packing:split#add2 in
+  (* Menu bar: File (Ctrl+S, Ctrl+Q), Window (Ctrl+I), Theme (persisted) *)
+  let request_quit () =
+    App_state.confirm_leave_notes state ~continue:GMain.quit
+  in
   let file_item = GMenu.menu_item ~label:"File" ~packing:menubar#append () in
   let file_menu = GMenu.menu ~packing:file_item#set_submenu () in
+  let save_notes_item =
+    GMenu.menu_item ~label:"Save Notes" ~packing:file_menu#append ()
+  in
+  save_notes_item#add_accelerator
+    ~group:accel_group
+    ~modi:[ `CONTROL ]
+    ~flags:[ `VISIBLE ]
+    GdkKeysyms._s;
+  ignore
+    (save_notes_item#connect#activate ~callback:(fun () ->
+       ignore (App_state.save_active_notes state)));
   let quit_item = GMenu.menu_item ~label:"Quit" ~packing:file_menu#append () in
   quit_item#add_accelerator
     ~group:accel_group
     ~modi:[ `CONTROL ]
     ~flags:[ `VISIBLE ]
     GdkKeysyms._q;
-  ignore (quit_item#connect#activate ~callback:GMain.quit);
+  ignore (quit_item#connect#activate ~callback:request_quit);
   let window_item = GMenu.menu_item ~label:"Window" ~packing:menubar#append () in
   let window_menu = GMenu.menu ~packing:window_item#set_submenu () in
   let inspector_toggle =
@@ -113,6 +146,13 @@ let run db ~db_path =
       (item#connect#toggled ~callback:(fun () ->
          if item#active then App_state.set_theme state palette)));
   state.refresh_graph ();
+  ignore
+    (window#event#connect#delete ~callback:(fun _ ->
+       if state.notes_dirty
+       then (
+         request_quit ();
+         true)
+       else false));
   ignore (window#connect#destroy ~callback:GMain.quit);
   window#show ();
   GMain.main ()
