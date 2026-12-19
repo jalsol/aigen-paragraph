@@ -69,6 +69,7 @@ jobs:
             mingw-w64-x86_64-sqlite3
             mingw-w64-x86_64-pkg-config
             mingw-w64-x86_64-adwaita-icon-theme
+            mingw-w64-x86_64-librsvg
             mingw-w64-x86_64-binutils
 
       - uses: ocaml/setup-ocaml@v3
@@ -85,9 +86,13 @@ jobs:
       - name: Run unit/expect tests
         run: opam exec -- dune runtest
 
-      - name: Upload Windows executable
+      - name: Bundle Windows runtime
+        shell: msys2 {0}
+        run: bash scripts/bundle_windows.sh _build/default/bin/paragraph.exe dist/paragraph-windows-x86_64
+
+      - name: Upload Windows bundle
         uses: actions/upload-artifact@v4
         with:
           name: paragraph-windows-x86_64
-          path: _build/default/bin/paragraph.exe
+          path: dist/paragraph-windows-x86_64
           if-no-files-found: error

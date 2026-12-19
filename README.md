@@ -71,11 +71,11 @@ opam exec -- dune build
 opam exec -- dune exec paragraph
 ```
 
-When running the built `paragraph.exe` outside the MSYS2 `MINGW64` shell, add `C:\msys64\mingw64\bin` to `PATH` so Windows can locate the GTK 3, Cairo, and SQLite DLLs. Keep `mingw-w64-x86_64-adwaita-icon-theme` installed so toolbar and folder symbolic icons render. Prebuilt Windows installers and self-contained DLL archives are not currently packaged.
+When running the built `paragraph.exe` outside the MSYS2 `MINGW64` shell, add `C:\msys64\mingw64\bin` to `PATH` so Windows can locate the GTK 3, Cairo, and SQLite DLLs, or run `bash scripts/bundle_windows.sh` in the MSYS2 `MINGW64` shell to stage a self-contained folder under `dist/paragraph-windows-x86_64`. Keep `mingw-w64-x86_64-adwaita-icon-theme` and `mingw-w64-x86_64-librsvg` installed so toolbar and folder symbolic icons render.
 
 ### Prebuilt CI artifacts
 
-Each GitHub Actions workflow run uploads `paragraph-linux-x86_64` (a `.tar.gz` containing the `paragraph` binary, `paragraph.png`, and `paragraph.desktop` with executable bits preserved) and `paragraph-windows-x86_64` (`paragraph.exe`) under the run's **Artifacts** section.
+Each GitHub Actions workflow run uploads `paragraph-linux-x86_64` (a `.tar.gz` containing the `paragraph` binary, `paragraph.png`, and `paragraph.desktop` with executable bits preserved) and `paragraph-windows-x86_64` (a self-contained folder containing `paragraph.exe`, the required MSYS2 MINGW64 runtime DLLs, and GTK/icon/schema/font data) under the run's **Artifacts** section.
 
 ## Architecture
 
