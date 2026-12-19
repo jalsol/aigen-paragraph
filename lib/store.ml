@@ -3,11 +3,18 @@ module Sql = Sqlite3
 
 type t = Sql.db
 
-exception Error of string
+exception Internal_error of string
 
-let fail db rc = raise (Error (Sql.Rc.to_string rc ^ ": " ^ Sql.errmsg db))
+let fail db rc = raise (Internal_error (Sql.Rc.to_string rc ^ ": " ^ Sql.errmsg db))
 let check db rc = if not (Sql.Rc.is_success rc) then fail db rc
 let exec db sql = check db (Sql.exec db sql)
+
+let catch f =
+  try Ok (f ()) with
+  | Internal_error msg -> Or_error.error_string msg
+  | Sql.Error msg | Sql.SqliteError msg -> Or_error.error_string msg
+  | exn -> Or_error.of_exn exn
+;;
 
 let with_statement db sql values use =
   let statement = Sql.prepare db sql in
@@ -18,11 +25,26 @@ let with_statement db sql values use =
       use statement)
 ;;
 
-let query db sql values decode =
+let column_map statement =
+  let count = Sql.column_count statement in
+  let map = Hashtbl.create (module String) ~size:count in
+  for idx = 0 to count - 1 do
+    Hashtbl.set map ~key:(Sql.column_name statement idx) ~data:idx
+  done;
+  map
+;;
+
+let query_named db sql values decode =
   with_statement db sql values (fun statement ->
+    let cols = column_map statement in
+    let col name =
+      match Hashtbl.find cols name with
+      | Some idx -> idx
+      | None -> raise (Internal_error ("Missing column in query result: " ^ name))
+    in
     let rec read rows =
       match Sql.step statement with
-      | Sql.Rc.ROW -> read (decode statement :: rows)
+      | Sql.Rc.ROW -> read (decode statement col :: rows)
       | Sql.Rc.DONE -> List.rev rows
       | rc -> fail db rc
     in
@@ -44,113 +66,63 @@ let transaction ?(write = true) db work =
     value
   with
   | exn ->
-    ignore (Sql.exec db "ROLLBACK");
+    (try ignore (Sql.exec db "ROLLBACK") with
+     | _ -> ());
     raise exn
 ;;
 
-let schema_v2 =
+let ensure_migrations_table =
   {|
-CREATE TABLE areas (
-  id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
-  category TEXT NOT NULL,
-  done INTEGER NOT NULL DEFAULT 0,
-  archived INTEGER NOT NULL DEFAULT 0,
-  start_date TEXT,
-  due_date TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  applied_at TEXT NOT NULL
 );
-CREATE TABLE projects (
-  id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL,
-  area_id INTEGER REFERENCES areas(id),
-  start_date TEXT,
-  due_date TEXT,
-  done INTEGER NOT NULL DEFAULT 0,
-  archived INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE tasks (
-  id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL,
-  project_id INTEGER REFERENCES projects(id),
-  start_date TEXT,
-  due_date TEXT,
-  urgency TEXT NOT NULL,
-  energy TEXT NOT NULL,
-  completed INTEGER NOT NULL,
-  inbox INTEGER NOT NULL,
-  archived INTEGER NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE resources (
-  id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL,
-  area_id INTEGER REFERENCES areas(id),
-  resource_type TEXT NOT NULL,
-  source TEXT NOT NULL,
-  archived INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE project_resources (
-  project_id INTEGER NOT NULL REFERENCES projects(id),
-  resource_id INTEGER NOT NULL REFERENCES resources(id),
-  PRIMARY KEY (project_id, resource_id)
-);
-PRAGMA user_version = 2;
 |}
 ;;
 
-let migrate_v1_to_v2 =
-  {|
-ALTER TABLE areas ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE areas ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE areas ADD COLUMN start_date TEXT;
-ALTER TABLE areas ADD COLUMN due_date TEXT;
-ALTER TABLE areas ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
-ALTER TABLE areas ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
-UPDATE areas SET created_at = datetime('now'), updated_at = datetime('now');
-
-ALTER TABLE projects ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE projects ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
-ALTER TABLE projects ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
-UPDATE projects SET created_at = datetime('now'), updated_at = datetime('now');
-
-ALTER TABLE tasks ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
-ALTER TABLE tasks ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
-UPDATE tasks SET created_at = datetime('now'), updated_at = datetime('now');
-
-ALTER TABLE resources ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE resources ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
-ALTER TABLE resources ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
-UPDATE resources SET created_at = datetime('now'), updated_at = datetime('now');
-
-PRAGMA user_version = 2;
-|}
-;;
-
-let close db = if not (Sql.db_close db) then raise (Error "Database is busy")
+let close_raw db = if not (Sql.db_close db) then raise (Internal_error "Database is busy")
+let close db = catch (fun () -> close_raw db)
 
 let open_workspace path =
-  let db = Sql.db_open path in
-  try
-    Sql.busy_timeout db 1000;
-    exec db "PRAGMA foreign_keys = ON";
-    transaction db (fun () ->
-      match query db "PRAGMA user_version" [] (fun row -> Sql.column_int row 0) with
-      | [ 0 ] -> exec db schema_v2
-      | [ 1 ] -> exec db migrate_v1_to_v2
-      | [ 2 ] -> ()
-      | _ -> raise (Error "Unsupported workspace schema version"));
-    db
-  with
-  | exn ->
-    close db;
-    raise exn
+  catch (fun () ->
+    let db = Sql.db_open path in
+    try
+      Sql.busy_timeout db 1000;
+      exec db "PRAGMA foreign_keys = ON";
+      transaction db (fun () ->
+        let current =
+          match
+            query_named db "PRAGMA user_version" [] (fun row _ -> Sql.column_int row 0)
+          with
+          | [ v ] -> v
+          | _ -> raise (Internal_error "Unable to read workspace schema version")
+        in
+        if current < 0 || current > Migrations.latest_version
+        then
+          raise
+            (Internal_error
+               (Printf.sprintf
+                  "Unsupported workspace schema version %d (supported up to %d)"
+                  current
+                  Migrations.latest_version));
+        exec db ensure_migrations_table;
+        List.iter Migrations.all ~f:(fun (m : Migrations.migration) ->
+          if m.version > current
+          then (
+            exec db m.sql;
+            execute
+              db
+              "INSERT OR IGNORE INTO schema_migrations (version,name,applied_at) VALUES \
+               (?,?,datetime('now'))"
+              [ Sql.Data.INT (Int64.of_int m.version); Sql.Data.TEXT m.name ];
+            exec db (Printf.sprintf "PRAGMA user_version = %d" m.version))));
+      db
+    with
+    | exn ->
+      (try ignore (Sql.db_close db) with
+       | _ -> ());
+      raise exn)
 ;;
 
 open Workspace
@@ -218,7 +190,7 @@ let fields = function
       ] )
 ;;
 
-let create db record =
+let create_raw db record =
   let table, columns, values = fields record in
   let placeholders = String.concat ~sep:"," (List.map ~f:(fun _ -> "?") values) in
   execute
@@ -233,7 +205,9 @@ let create db record =
   Sql.last_insert_rowid db
 ;;
 
-let update db record =
+let create db record = catch (fun () -> create_raw db record)
+
+let update_raw db record =
   let table, columns, values = fields record in
   let assignments =
     String.split columns ~on:','
@@ -247,52 +221,56 @@ let update db record =
        table
        assignments)
     (values @ [ id (snd (identity record)) ]);
-  if Sql.changes db <> 1 then raise (Error "Record no longer exists")
+  if Sql.changes db <> 1 then raise (Internal_error "Record no longer exists")
 ;;
 
+let update db record = catch (fun () -> update_raw db record)
+
 let delete db (kind, record_id) =
-  transaction db (fun () ->
-    (match kind with
-     | Area ->
-       execute
-         db
-         "UPDATE projects SET area_id=NULL,updated_at=datetime('now') WHERE area_id=?"
-         [ id record_id ];
-       execute
-         db
-         "UPDATE resources SET area_id=NULL,updated_at=datetime('now') WHERE area_id=?"
-         [ id record_id ]
-     | Project ->
-       execute
-         db
-         "UPDATE tasks SET project_id=NULL,updated_at=datetime('now') WHERE project_id=?"
-         [ id record_id ];
-       execute
-         db
-         "DELETE FROM project_resources WHERE project_id=?"
-         [ id record_id ]
-     | Resource ->
-       execute
-         db
-         "DELETE FROM project_resources WHERE resource_id=?"
-         [ id record_id ]
-     | Task -> ());
-    execute
-      db
-      (Printf.sprintf "DELETE FROM %s WHERE id=?" (table_name kind))
-      [ id record_id ];
-    if Sql.changes db <> 1 then raise (Error "Record no longer exists"))
+  catch (fun () ->
+    transaction db (fun () ->
+      (match kind with
+       | Area ->
+         execute
+           db
+           "UPDATE projects SET area_id=NULL,updated_at=datetime('now') WHERE area_id=?"
+           [ id record_id ];
+         execute
+           db
+           "UPDATE resources SET area_id=NULL,updated_at=datetime('now') WHERE area_id=?"
+           [ id record_id ]
+       | Project ->
+         execute
+           db
+           "UPDATE tasks SET project_id=NULL,updated_at=datetime('now') WHERE project_id=?"
+           [ id record_id ];
+         execute
+           db
+           "DELETE FROM project_resources WHERE project_id=?"
+           [ id record_id ]
+       | Resource ->
+         execute
+           db
+           "DELETE FROM project_resources WHERE resource_id=?"
+           [ id record_id ]
+       | Task -> ());
+      execute
+        db
+        (Printf.sprintf "DELETE FROM %s WHERE id=?" (table_name kind))
+        [ id record_id ];
+      if Sql.changes db <> 1 then raise (Internal_error "Record no longer exists")))
 ;;
 
 let set_field db kind column record_id value =
-  execute
-    db
-    (Printf.sprintf
-       "UPDATE %s SET %s=?,updated_at=datetime('now') WHERE id=?"
-       (table_name kind)
-       column)
-    [ value; id record_id ];
-  if Sql.changes db <> 1 then raise (Error "Record no longer exists")
+  catch (fun () ->
+    execute
+      db
+      (Printf.sprintf
+         "UPDATE %s SET %s=?,updated_at=datetime('now') WHERE id=?"
+         (table_name kind)
+         column)
+      [ value; id record_id ];
+    if Sql.changes db <> 1 then raise (Internal_error "Record no longer exists"))
 ;;
 
 let set_task_completed db task_id value = set_field db Task "completed" task_id (flag value)
@@ -327,72 +305,77 @@ let set_resource_type db resource_id value =
   set_field db Resource "resource_type" resource_id (text (Resource_type.to_string value))
 ;;
 
-let load db kind =
+let load_raw db kind =
   let table, columns, _ = fields (new_record kind "") in
-  let decode row =
-    let id = Sql.column_int64 row 0 in
-    let name = Sql.column_text row 1 in
-    let string = Sql.column_text row in
-    let flag column = Sql.column_bool row column in
-    let optional decode column =
-      match Sql.column row column with
+  let decode row col =
+    let get_text name = Sql.column_text row (col name) in
+    let get_bool name = Sql.column_bool row (col name) in
+    let get_id name = Sql.column_int64 row (col name) in
+    let get_opt decode_fn name =
+      let idx = col name in
+      match Sql.column row idx with
       | Sql.Data.NULL -> None
-      | _ -> Some (decode column)
+      | _ -> Some (decode_fn idx)
     in
-    let date = optional (fun column -> Date.of_string (string column)) in
+    let get_opt_id = get_opt (Sql.column_int64 row) in
+    let get_opt_date = get_opt (fun idx -> Date.of_string (Sql.column_text row idx)) in
+    let id = get_id "id" in
+    let name = get_text "name" in
+    let created_at = get_text "created_at" in
+    let updated_at = get_text "updated_at" in
     match kind with
     | Area ->
       Area_record
         { id
         ; name
-        ; category = string 2
-        ; completed = flag 3
-        ; archived = flag 4
-        ; start_date = date 5
-        ; due_date = date 6
-        ; created_at = string 7
-        ; updated_at = string 8
+        ; category = get_text "category"
+        ; completed = get_bool "done"
+        ; archived = get_bool "archived"
+        ; start_date = get_opt_date "start_date"
+        ; due_date = get_opt_date "due_date"
+        ; created_at
+        ; updated_at
         }
     | Project ->
       Project_record
         { id
         ; name
-        ; area_id = optional (Sql.column_int64 row) 2
-        ; start_date = date 3
-        ; due_date = date 4
-        ; completed = flag 5
-        ; archived = flag 6
-        ; created_at = string 7
-        ; updated_at = string 8
+        ; area_id = get_opt_id "area_id"
+        ; start_date = get_opt_date "start_date"
+        ; due_date = get_opt_date "due_date"
+        ; completed = get_bool "done"
+        ; archived = get_bool "archived"
+        ; created_at
+        ; updated_at
         }
     | Task ->
       Task_record
         { id
         ; name
-        ; project_id = optional (Sql.column_int64 row) 2
-        ; start_date = date 3
-        ; due_date = date 4
-        ; urgency = Urgency.of_string (string 5)
-        ; energy = Energy.of_string (string 6)
-        ; completed = flag 7
-        ; inbox = flag 8
-        ; archived = flag 9
-        ; created_at = string 10
-        ; updated_at = string 11
+        ; project_id = get_opt_id "project_id"
+        ; start_date = get_opt_date "start_date"
+        ; due_date = get_opt_date "due_date"
+        ; urgency = Urgency.of_string (get_text "urgency")
+        ; energy = Energy.of_string (get_text "energy")
+        ; completed = get_bool "completed"
+        ; inbox = get_bool "inbox"
+        ; archived = get_bool "archived"
+        ; created_at
+        ; updated_at
         }
     | Resource ->
       Resource_record
         { id
         ; name
-        ; area_id = optional (Sql.column_int64 row) 2
-        ; resource_type = Resource_type.of_string (string 3)
-        ; source = string 4
-        ; archived = flag 5
-        ; created_at = string 6
-        ; updated_at = string 7
+        ; area_id = get_opt_id "area_id"
+        ; resource_type = Resource_type.of_string (get_text "resource_type")
+        ; source = get_text "source"
+        ; archived = get_bool "archived"
+        ; created_at
+        ; updated_at
         }
   in
-  query
+  query_named
     db
     (Printf.sprintf
        "SELECT id,%s,created_at,updated_at FROM %s ORDER BY id"
@@ -402,13 +385,18 @@ let load db kind =
     decode
 ;;
 
-let attachments db =
-  query
+let load db kind = catch (fun () -> load_raw db kind)
+
+let attachments_raw db =
+  query_named
     db
     "SELECT project_id,resource_id FROM project_resources ORDER BY project_id,resource_id"
     []
-    (fun row -> Sql.column_int64 row 0, Sql.column_int64 row 1)
+    (fun row col ->
+      Sql.column_int64 row (col "project_id"), Sql.column_int64 row (col "resource_id"))
 ;;
+
+let attachments db = catch (fun () -> attachments_raw db)
 
 type snapshot =
   { records : record list
@@ -416,13 +404,14 @@ type snapshot =
   }
 
 let snapshot db =
-  transaction ~write:false db (fun () ->
-    let records = List.concat_map [ Area; Project; Task; Resource ] ~f:(load db) in
-    let attachments = attachments db in
-    { records; attachments })
+  catch (fun () ->
+    transaction ~write:false db (fun () ->
+      let records = List.concat_map [ Area; Project; Task; Resource ] ~f:(load_raw db) in
+      let attachments = attachments_raw db in
+      { records; attachments }))
 ;;
 
-let attach db ~project_id ~resource_id =
+let attach_raw db ~project_id ~resource_id =
   execute
     db
     "INSERT INTO project_resources (project_id,resource_id) VALUES (?,?) ON CONFLICT DO \
@@ -430,35 +419,68 @@ let attach db ~project_id ~resource_id =
     [ id project_id; id resource_id ]
 ;;
 
-let detach db ~project_id ~resource_id =
+let attach db ~project_id ~resource_id =
+  catch (fun () -> attach_raw db ~project_id ~resource_id)
+;;
+
+let detach_raw db ~project_id ~resource_id =
   execute
     db
     "DELETE FROM project_resources WHERE project_id=? AND resource_id=?"
     [ id project_id; id resource_id ]
 ;;
 
+let detach db ~project_id ~resource_id =
+  catch (fun () -> detach_raw db ~project_id ~resource_id)
+;;
+
 let save_resource db resource project_ids =
-  transaction db (fun () ->
-    let record = Resource_record resource in
-    let resource_id =
-      if Int64.equal resource.id 0L
-      then create db record
-      else (
-        update db record;
-        resource.id)
-    in
-    let existing =
-      query
+  catch (fun () ->
+    transaction db (fun () ->
+      let record = Resource_record resource in
+      let resource_id =
+        if Int64.equal resource.id 0L
+        then create_raw db record
+        else (
+          update_raw db record;
+          resource.id)
+      in
+      let existing =
+        query_named
+          db
+          "SELECT project_id FROM project_resources WHERE resource_id=?"
+          [ id resource_id ]
+          (fun row col -> Sql.column_int64 row (col "project_id"))
+      in
+      List.iter
+        ~f:(fun project_id ->
+          if not (List.mem project_ids project_id ~equal:equal_id)
+          then detach_raw db ~project_id ~resource_id)
+        existing;
+      List.iter
+        ~f:(fun project_id -> attach_raw db ~project_id ~resource_id)
+        project_ids;
+      resource_id))
+;;
+
+let get_setting db ~key =
+  catch (fun () ->
+    match
+      query_named
         db
-        "SELECT project_id FROM project_resources WHERE resource_id=?"
-        [ id resource_id ]
-        (fun row -> Sql.column_int64 row 0)
-    in
-    List.iter
-      ~f:(fun project_id ->
-        if not (List.mem project_ids project_id ~equal:equal_id)
-        then detach db ~project_id ~resource_id)
-      existing;
-    List.iter ~f:(fun project_id -> attach db ~project_id ~resource_id) project_ids;
-    resource_id)
+        "SELECT value FROM app_settings WHERE key=?"
+        [ text key ]
+        (fun row col -> Sql.column_text row (col "value"))
+    with
+    | [ value ] -> Some value
+    | _ -> None)
+;;
+
+let set_setting db ~key ~value =
+  catch (fun () ->
+    execute
+      db
+      "INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET \
+       value=excluded.value"
+      [ text key; text value ])
 ;;

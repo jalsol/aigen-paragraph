@@ -15,18 +15,11 @@ let pitch = 76.
 let minimap_w = 160.
 let minimap_h = 84.
 
-let kind_name = function
-  | Area -> "Area"
-  | Project -> "Project"
-  | Task -> "Task"
-  | Resource -> "Resource"
-;;
-
 let kind_color = function
-  | Area -> 0.26, 0.52, 0.96 (* Blue #4285F4 *)
-  | Project -> 0.30, 0.69, 0.31 (* Green #4CAF50 *)
-  | Task -> 1.00, 0.65, 0.15 (* Orange #FFA726 *)
-  | Resource -> 0.00, 0.74, 0.83 (* Cyan #00BCD4 *)
+  | Area -> 0.26, 0.52, 0.96
+  | Project -> 0.30, 0.69, 0.31
+  | Task -> 1.00, 0.65, 0.15
+  | Resource -> 0.00, 0.74, 0.83
 ;;
 
 let set_rgb context (r, g, b) = Cairo.set_source_rgb context r g b
@@ -63,17 +56,22 @@ let text context font value ~x ~y ~width =
   Cairo_pango.show_layout context layout
 ;;
 
-let draw_link context source target =
+let draw_link context (palette : Themes.palette) source target link_kind =
   let forward = Float.(source.x <= target.x) in
   let x1 = if forward then source.x +. width else source.x in
   let y1 = source.y +. (height /. 2.) in
   let x2 = if forward then target.x else target.x +. width in
   let y2 = target.y +. if equal_kind (fst source.key) Area then 16. else 32. in
   let middle = (x1 +. x2) /. 2. in
-  if equal_kind (fst source.key) Area
-  then Cairo.set_source_rgb context 0.16 0.48 0.43
-  else Cairo.set_source_rgb context 0.31 0.35 0.64;
+  set_rgb
+    context
+    (if equal_kind (fst source.key) Area
+     then palette.Themes.area_link
+     else palette.Themes.project_link);
   Cairo.set_line_width context 2.;
+  (match link_kind with
+   | Ownership -> Cairo.set_dash context [||]
+   | Attachment -> Cairo.set_dash context [| 6.; 4. |]);
   if Float.(abs (source.x -. target.x) < width)
   then (
     let down = Float.(source.y <= target.y) in
@@ -93,7 +91,8 @@ let draw_link context source target =
       Cairo.line_to context 384. lane;
       Cairo.curve_to context 402. lane 393. y2 x2 y2
     | _ -> Cairo.curve_to context middle y1 middle y2 x2 y2);
-  Cairo.stroke context
+  Cairo.stroke context;
+  Cairo.set_dash context [||]
 ;;
 
 let draw_node context (palette : Themes.palette) selected node =
@@ -110,7 +109,6 @@ let draw_node context (palette : Themes.palette) selected node =
      else palette.Themes.node_border);
   Cairo.set_line_width context (if is_selected then 2. else 1.);
   Cairo.stroke context;
-  (* Type accent bar along the top of the card, keeping node bounds unchanged *)
   set_rgb context (kind_color (fst node.key));
   Cairo.rectangle context node.x node.y ~w:width ~h:5.;
   Cairo.fill context;
@@ -118,7 +116,7 @@ let draw_node context (palette : Themes.palette) selected node =
   text
     context
     "Sans 8"
-    (kind_name (fst node.key))
+    (kind_label (fst node.key))
     ~x:(node.x +. 10.)
     ~y:(node.y +. 8.)
     ~width:135;
@@ -158,7 +156,12 @@ let create ~packing ~selected ~select ~theme =
          Cairo.rectangle ctx 0. 2. ~w:10. ~h:10.;
          Cairo.fill ctx;
          true));
-    ignore (GMisc.label ~text:(kind_name kind) ~packing:(fun w -> controls#pack w) ()));
+    ignore (GMisc.label ~text:(kind_label kind) ~packing:(fun w -> controls#pack w) ()));
+  ignore
+    (GMisc.label
+       ~text:"(dashed = attached resource)"
+       ~packing:(fun w -> controls#pack w)
+       ());
   let scroller =
     GBin.scrolled_window
       ~hpolicy:`AUTOMATIC
@@ -183,7 +186,7 @@ let create ~packing ~selected ~select ~theme =
     ();
   let nodes = ref [] in
   let edges = ref [] in
-  let positions = Hashtbl.Poly.create () in
+  let positions = Hashtbl.create (module Identity) in
   let drag = ref None in
   let minimap_dragging = ref false in
   let canvas_bounds () =
@@ -192,8 +195,8 @@ let create ~packing ~selected ~select ~theme =
   in
   let minimap_transform () =
     let cw, ch = canvas_bounds () in
-    let scale = Float.min ((minimap_w -. 8.) /. cw) ((minimap_h -. 8.) /. ch) in
-    cw, ch, scale, (minimap_w -. (cw *. scale)) /. 2., (minimap_h -. (ch *. scale)) /. 2.
+    let ratio = Float.min ((minimap_w -. 8.) /. cw) ((minimap_h -. 8.) /. ch) in
+    cw, ch, ratio, (minimap_w -. (cw *. ratio)) /. 2., (minimap_h -. (ch *. ratio)) /. 2.
   in
   let pan_to_minimap mx my =
     let cw, ch, ratio, ox, oy = minimap_transform () in
@@ -223,7 +226,8 @@ let create ~packing ~selected ~select ~theme =
        let palette : Themes.palette = theme () in
        set_rgb context palette.Themes.graph_bg;
        Cairo.paint context;
-       List.iter !edges ~f:(fun (source, target) -> draw_link context source target);
+       List.iter !edges ~f:(fun (source, target, link_kind) ->
+         draw_link context palette source target link_kind);
        List.iter !nodes ~f:(draw_node context palette (selected ()));
        if List.is_empty !nodes
        then (
@@ -239,33 +243,33 @@ let create ~packing ~selected ~select ~theme =
   ignore
     (minimap#misc#connect#draw ~callback:(fun context ->
        let palette : Themes.palette = theme () in
-       let _, _, scale, ox, oy = minimap_transform () in
+       let _, _, ratio, ox, oy = minimap_transform () in
        set_rgb context palette.Themes.node_bg;
        Cairo.paint context;
        set_rgb context palette.Themes.node_border;
        Cairo.set_line_width context 1.;
        Cairo.rectangle context 0.5 0.5 ~w:(minimap_w -. 1.) ~h:(minimap_h -. 1.);
        Cairo.stroke context;
-       List.iter !edges ~f:(fun (s, t) ->
+       List.iter !edges ~f:(fun (s, t, _) ->
          set_rgb context palette.Themes.node_muted;
          Cairo.set_line_width context 0.8;
          Cairo.move_to
            context
-           (ox +. ((s.x +. (width /. 2.)) *. scale))
-           (oy +. ((s.y +. (height /. 2.)) *. scale));
+           (ox +. ((s.x +. (width /. 2.)) *. ratio))
+           (oy +. ((s.y +. (height /. 2.)) *. ratio));
          Cairo.line_to
            context
-           (ox +. ((t.x +. (width /. 2.)) *. scale))
-           (oy +. ((t.y +. (height /. 2.)) *. scale));
+           (ox +. ((t.x +. (width /. 2.)) *. ratio))
+           (oy +. ((t.y +. (height /. 2.)) *. ratio));
          Cairo.stroke context);
        List.iter !nodes ~f:(fun node ->
          set_rgb context (kind_color (fst node.key));
          Cairo.rectangle
            context
-           (ox +. (node.x *. scale))
-           (oy +. (node.y *. scale))
-           ~w:(Float.max 4. (width *. scale))
-           ~h:(Float.max 3. (height *. scale));
+           (ox +. (node.x *. ratio))
+           (oy +. (node.y *. ratio))
+           ~w:(Float.max 4. (width *. ratio))
+           ~h:(Float.max 3. (height *. ratio));
          Cairo.fill context);
        let hadj = scroller#hadjustment in
        let vadj = scroller#vadjustment in
@@ -273,10 +277,10 @@ let create ~packing ~selected ~select ~theme =
        Cairo.set_line_width context 1.2;
        Cairo.rectangle
          context
-         (ox +. (hadj#value *. scale))
-         (oy +. (vadj#value *. scale))
-         ~w:(Float.min minimap_w (hadj#page_size *. scale))
-         ~h:(Float.min minimap_h (vadj#page_size *. scale));
+         (ox +. (hadj#value *. ratio))
+         (oy +. (vadj#value *. ratio))
+         ~w:(Float.min minimap_w (hadj#page_size *. ratio))
+         ~h:(Float.min minimap_h (vadj#page_size *. ratio));
        Cairo.stroke context;
        true));
   ignore
@@ -367,7 +371,7 @@ let create ~packing ~selected ~select ~theme =
          if gesture.moved then resize () else select gesture.node.key;
          true
        | _ -> false));
-  let current_graph = ref { nodes = []; links = [] } in
+  let current_graph = ref { nodes = []; links = []; edges = [] } in
   let update graph =
     current_graph := graph;
     drag := None;
@@ -377,16 +381,16 @@ let create ~packing ~selected ~select ~theme =
         node.x <- x;
         node.y <- y;
         node.manually_placed <- true));
-    let index = Hashtbl.Poly.create ~size:(List.length positioned) () in
+    let index = Hashtbl.create (module Identity) ~size:(List.length positioned) in
     List.iter positioned ~f:(fun node -> Hashtbl.set index ~key:node.key ~data:node);
     let automatic, manual =
       List.partition_tf positioned ~f:(fun node -> not node.manually_placed)
     in
     nodes := automatic @ manual;
     edges
-    := List.filter_map graph.links ~f:(fun (source, target) ->
-         match Hashtbl.find index source, Hashtbl.find index target with
-         | Some source, Some target -> Some (source, target)
+    := List.filter_map graph.edges ~f:(fun edge ->
+         match Hashtbl.find index edge.source, Hashtbl.find index edge.target with
+         | Some source, Some target -> Some (source, target, edge.kind)
          | _ -> None);
     resize ();
     redraw_all ()

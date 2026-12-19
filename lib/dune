@@ -1,4 +1,17 @@
+(executable
+ (name gen_migrations)
+ (modules gen_migrations))
+
+(rule
+ (target migrations.ml)
+ (deps (glob_files migrations/*.sql))
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./gen_migrations.exe migrations))))
+
 (library
  (name paragraph_workspace)
+ (modules workspace store migrations)
  (libraries core sqlite3)
  (preprocess (pps ppx_jane)))

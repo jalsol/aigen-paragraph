@@ -1,0 +1,360 @@
+open! Core
+open Paragraph_workspace
+open Workspace
+
+let clear (box : GPack.box) = List.iter ~f:(fun child -> child#destroy ()) box#children
+
+let label (box : GPack.box) text =
+  GMisc.label ~text ~xalign:0. ~packing:(fun widget -> box#pack widget) ()
+;;
+
+let heading (box : GPack.box) text =
+  let widget = label box text in
+  widget#set_use_markup true;
+  widget#set_label ("<b>" ^ Glib.Markup.escape_text text ^ "</b>");
+  widget
+;;
+
+let button (box : GPack.box) label callback =
+  let widget = GButton.button ~label ~packing:(fun widget -> box#pack widget) () in
+  ignore (widget#connect#clicked ~callback)
+;;
+
+let text_field (box : GPack.box) title value =
+  let caption = label box title in
+  let entry = GEdit.entry ~text:value ~packing:(fun widget -> box#pack widget) () in
+  caption#set_mnemonic_widget (Some entry#coerce);
+  fun () -> entry#text
+;;
+
+let parse_date_string title raw =
+  match String.strip raw with
+  | "" -> Ok None
+  | value ->
+    (try
+       let parsed = Date.of_string value in
+       if not (String.equal (Date.to_string parsed) value)
+       then Or_error.errorf "%s must use YYYY-MM-DD" title
+       else Ok (Some parsed)
+     with
+     | _ -> Or_error.errorf "%s must use YYYY-MM-DD" title)
+;;
+
+let open_date_picker ~parent ~title ~initial ~on_pick =
+  let dialog =
+    GWindow.dialog ~title:("Pick " ^ title) ~parent ~modal:true ~destroy_with_parent:true ()
+  in
+  let calendar =
+    GMisc.calendar
+      ~packing:(fun widget -> dialog#vbox#pack ~expand:true ~fill:true ~padding:6 widget)
+      ()
+  in
+  Option.iter initial ~f:(fun d ->
+    let month = Month.to_int (Date.month d) - 1 in
+    calendar#select_month ~month ~year:(Date.year d);
+    calendar#select_day (Date.day d));
+  dialog#add_button "Clear" `REJECT;
+  dialog#add_button "Cancel" `CANCEL;
+  dialog#add_button "OK" `OK;
+  ignore
+    (dialog#connect#response ~callback:(fun response ->
+       (match response with
+        | `OK ->
+          let year, month0, day = calendar#date in
+          let date = Date.create_exn ~y:year ~m:(Month.of_int_exn (month0 + 1)) ~d:day in
+          on_pick (Some date)
+        | `REJECT -> on_pick None
+        | `CANCEL | `DELETE_EVENT -> ());
+       dialog#destroy ()));
+  dialog#show ()
+;;
+
+let date_field ~parent (box : GPack.box) title value =
+  let caption = label box (title ^ " (YYYY-MM-DD)") in
+  let entry =
+    GEdit.entry
+      ~text:(Option.value_map value ~default:"" ~f:Date.to_string)
+      ~packing:(fun widget -> box#pack widget)
+      ()
+  in
+  caption#set_mnemonic_widget (Some entry#coerce);
+  let pick =
+    GButton.button
+      ~label:("Pick " ^ String.lowercase title)
+      ~packing:(fun widget -> box#pack widget)
+      ()
+  in
+  ignore
+    (pick#connect#clicked ~callback:(fun () ->
+       let initial =
+         match parse_date_string title entry#text with
+         | Ok d -> d
+         | Error _ -> None
+       in
+       open_date_picker ~parent ~title ~initial ~on_pick:(function
+         | None -> entry#set_text ""
+         | Some d -> entry#set_text (Date.to_string d))));
+  fun () -> parse_date_string title entry#text
+;;
+
+let checkbox (box : GPack.box) title active =
+  let widget =
+    GButton.check_button ~label:title ~active ~packing:(fun widget -> box#pack widget) ()
+  in
+  fun () -> widget#active
+;;
+
+let enum_selector ~all ~label_of ~equal ~current ~packing () =
+  let active =
+    Option.value_map
+      (List.findi all ~f:(fun _ item -> equal item current))
+      ~default:0
+      ~f:fst
+  in
+  let selector, _ =
+    GEdit.combo_box_text ~strings:(List.map all ~f:label_of) ~active ~packing ()
+  in
+  selector
+;;
+
+let enum_field (box : GPack.box) title ~all ~label_of ~equal current =
+  let caption = label box title in
+  let selector =
+    enum_selector
+      ~all
+      ~label_of
+      ~equal
+      ~current
+      ~packing:(fun widget -> box#pack widget)
+      ()
+  in
+  caption#set_mnemonic_widget (Some selector#coerce);
+  fun () ->
+    let idx = max 0 selector#active in
+    Option.value (List.nth all idx) ~default:(List.hd_exn all)
+;;
+
+let parent_kind = function
+  | Project | Resource -> Some Area
+  | Task -> Some Project
+  | Area -> None
+;;
+
+let parent_id = function
+  | Project_record project -> project.area_id
+  | Task_record task -> task.project_id
+  | Resource_record resource -> resource.area_id
+  | Area_record _ -> None
+;;
+
+let parent_field box kind parents assigned =
+  let entries =
+    (None, "Unassigned")
+    :: List.map ~f:(fun record -> Some (snd (identity record)), name record) parents
+  in
+  let caption = label box (kind_label kind) in
+  let active =
+    Option.value_map
+      (List.findi entries ~f:(fun _ (id, _) -> Option.equal equal_id id assigned))
+      ~default:0
+      ~f:fst
+  in
+  let selector, _ =
+    GEdit.combo_box_text
+      ~strings:(List.map entries ~f:snd)
+      ~active
+      ~packing:(fun widget -> box#pack widget)
+      ()
+  in
+  caption#set_mnemonic_widget (Some selector#coerce);
+  fun () -> Option.bind (List.nth entries (max 0 selector#active)) ~f:(fun (id, _) -> id)
+;;
+
+let attach_context_menu widget items =
+  widget#event#add [ `BUTTON_PRESS ];
+  ignore
+    (widget#event#connect#button_press ~callback:(fun event ->
+       if GdkEvent.Button.button event = 3
+       then (
+         let menu = GMenu.menu () in
+         List.iter items ~f:(fun (title, callback) ->
+           let item = GMenu.menu_item ~label:title ~packing:menu#append () in
+           ignore (item#connect#activate ~callback));
+         menu#popup ~button:3 ~time:(GdkEvent.Button.time event);
+         true)
+       else false))
+;;
+
+let confirm_delete ~parent ~kind ~record_name ~impact_text ~on_confirm =
+  let dialog =
+    GWindow.dialog
+      ~title:(Printf.sprintf "Delete %s" (String.lowercase (kind_label kind)))
+      ~parent
+      ~modal:true
+      ~destroy_with_parent:true
+      ()
+  in
+  let body = GPack.vbox ~spacing:8 ~border_width:14 ~packing:dialog#vbox#add () in
+  let title =
+    heading
+      body
+      (Printf.sprintf "Delete %s \"%s\"?" (String.lowercase (kind_label kind)) record_name)
+  in
+  title#set_line_wrap true;
+  let detail = label body impact_text in
+  detail#set_line_wrap true;
+  dialog#add_button "Cancel" `CANCEL;
+  dialog#add_button "Delete" `OK;
+  ignore
+    (dialog#connect#response ~callback:(fun response ->
+       dialog#destroy ();
+       match response with
+       | `OK -> on_confirm ()
+       | `CANCEL | `REJECT | `DELETE_EVENT -> ()));
+  dialog#show ()
+;;
+
+let inline_checkbox ~active ~on_save ~on_error ~on_ok =
+  let cb = GButton.check_button ~active () in
+  let reverting = ref false in
+  ignore
+    (cb#connect#toggled ~callback:(fun () ->
+       if not !reverting
+       then (
+         let next = cb#active in
+         match on_save next with
+         | Ok () -> on_ok ()
+         | Error err ->
+           reverting := true;
+           cb#set_active (not next);
+           reverting := false;
+           on_error err)));
+  cb
+;;
+
+let inline_enum ~all ~label_of ~equal ~current ~packing ~on_save ~on_error ~on_ok =
+  let sel = enum_selector ~all ~label_of ~equal ~current ~packing () in
+  let prev = ref current in
+  let reverting = ref false in
+  ignore
+    (sel#connect#changed ~callback:(fun () ->
+       if not !reverting
+       then (
+         let next =
+           Option.value (List.nth all (max 0 sel#active)) ~default:(List.hd_exn all)
+         in
+         match on_save next with
+         | Ok () ->
+           prev := next;
+           on_ok ()
+         | Error err ->
+           reverting := true;
+           let idx =
+             Option.value_map
+               (List.findi all ~f:(fun _ item -> equal item !prev))
+               ~default:0
+               ~f:fst
+           in
+           sel#set_active idx;
+           reverting := false;
+           on_error err)));
+  sel
+;;
+
+let format_date_cell = function
+  | None -> "-"
+  | Some d -> Date.to_string d
+;;
+
+let make_table ~rows ~columns ~packing =
+  GPack.table
+    ~rows:(max 1 rows)
+    ~columns
+    ~row_spacings:4
+    ~col_spacings:8
+    ~border_width:4
+    ~packing
+    ()
+;;
+
+let table_header (table : GPack.table) headers =
+  List.iteri headers ~f:(fun col text ->
+    let widget = GMisc.label ~xalign:0. () in
+    widget#set_use_markup true;
+    widget#set_label ("<b>" ^ Glib.Markup.escape_text text ^ "</b>");
+    table#attach ~left:col ~top:0 ~expand:`NONE widget#coerce)
+;;
+
+let pluralize count singular plural =
+  Printf.sprintf "%d %s" count (if count = 1 then singular else plural)
+;;
+
+let rec mkdir path =
+  if not (Sys_unix.file_exists_exn path)
+  then (
+    mkdir (Filename.dirname path);
+    try Core_unix.mkdir ~perm:0o700 path with
+    | Core_unix.Unix_error (Core_unix.EEXIST, _, _) -> ())
+;;
+
+let database_path () =
+  match Sys.getenv "PARAGRAPH_DB" with
+  | Some path when not (String.is_empty path) -> path
+  | _ ->
+    let base =
+      match Sys.getenv "XDG_DATA_HOME" with
+      | Some path when not (Filename.is_relative path) -> path
+      | _ -> Filename.concat (Sys.getenv_exn "HOME") ".local/share"
+    in
+    let directory = Filename.concat base "paragraph" in
+    mkdir directory;
+    Filename.concat directory "workspace.sqlite3"
+;;
+
+let open_data_folder dir =
+  mkdir dir;
+  let sysname = String.lowercase (Core_unix.Utsname.sysname (Core_unix.uname ())) in
+  let prog = if String.equal sysname "darwin" then "open" else "xdg-open" in
+  (* Double-fork and redirect stdio to /dev/null so no FDs or zombies leak. *)
+  match Core_unix.fork () with
+  | `In_the_parent pid -> ignore (Core_unix.waitpid pid)
+  | `In_the_child ->
+    (match Core_unix.fork () with
+     | `In_the_parent _ -> Core_unix.exit_immediately 0
+     | `In_the_child ->
+       (try
+          let devnull = Core_unix.openfile ~mode:[ Core_unix.O_RDWR ] "/dev/null" in
+          Core_unix.dup2 ~src:devnull ~dst:Core_unix.stdin ();
+          Core_unix.dup2 ~src:devnull ~dst:Core_unix.stdout ();
+          Core_unix.dup2 ~src:devnull ~dst:Core_unix.stderr ();
+          Core_unix.close devnull;
+          never_returns (Core_unix.exec ~prog ~argv:[ prog; dir ] ())
+        with
+        | _ -> Core_unix.exit_immediately 1))
+;;
+
+let request_delete (state : App_state.t) ~tab key =
+  match App_state.find_record state key with
+  | None -> ()
+  | Some record ->
+    let impact = delete_impact state.snapshot.records state.snapshot.attachments key in
+    confirm_delete
+      ~parent:state.window
+      ~kind:(fst key)
+      ~record_name:(name record)
+      ~impact_text:(format_delete_impact impact)
+      ~on_confirm:(fun () ->
+        match Store.delete state.db key with
+        | Error err ->
+          App_state.set_error state tab (App_state.error_text err);
+          if Option.equal equal_identity state.selection (Some key)
+          then App_state.select state key;
+          App_state.refresh_tab state tab
+        | Ok () ->
+          App_state.set_error state tab "";
+          if Option.equal equal_identity state.selection (Some key)
+          then (
+            state.selection <- None;
+            state.clear_inspector ());
+          App_state.reload_all state)
+;;

@@ -104,7 +104,7 @@ let%expect_test "enum parsing normalizes legacy strings and falls back to None" 
     |}]
 ;;
 
-let%expect_test "area summaries, workspace resources, and tri-state filters" =
+let%expect_test "area summaries, workspace resources, search, and delete impact" =
   let mk_area id name archived =
     match new_record Area name with
     | Area_record a -> { a with id; archived }
@@ -147,6 +147,13 @@ let%expect_test "area summaries, workspace resources, and tri-state filters" =
     ; mk_resource 4L "Loose" None false
     ]
   in
+  let all_records =
+    List.map all_areas ~f:(fun a -> Area_record a)
+    @ List.map all_projects ~f:(fun p -> Project_record p)
+    @ List.map all_tasks ~f:(fun t -> Task_record t)
+    @ List.map all_resources ~f:(fun r -> Resource_record r)
+  in
+  let attachments = [ 1L, 1L; 1L, 2L ] in
   let summaries =
     List.map (area_summaries all_areas all_projects all_tasks) ~f:(fun (a, p, t) ->
       a.name, p, t)
@@ -154,26 +161,39 @@ let%expect_test "area summaries, workspace resources, and tri-state filters" =
   let visible_res =
     List.map (workspace_resources all_areas all_resources) ~f:(fun (r, a) -> r.name, a.name)
   in
-  let states =
-    [ Tri_state.All
-    ; Tri_state.next Tri_state.All
-    ; Tri_state.next Tri_state.No
-    ; Tri_state.next Tri_state.Yes
-    ]
-    |> List.map ~f:Tri_state.to_string
-  in
+  let area_impact = delete_impact all_records attachments (Area, 1L) in
+  let proj_impact = delete_impact all_records attachments (Project, 1L) in
+  let task_impact = delete_impact all_records attachments (Task, 1L) in
   print_s [%sexp (summaries : (string * int * int) list)];
   print_s [%sexp (visible_res : (string * string) list)];
-  print_s [%sexp (states : string list)];
+  print_s [%sexp (format_delete_impact area_impact : string)];
+  print_s [%sexp (format_delete_impact proj_impact : string)];
+  print_s [%sexp (format_delete_impact task_impact : string)];
+  print_s
+    [%sexp
+      ( matches_search ~query:"  REF  " [ "Check references"; "Draft" ]
+      , matches_search ~query:"xyz" [ "Check references" ]
+      , matches_search ~query:"" [ "Anything" ]
+      : bool * bool * bool )];
   print_s
     [%sexp
       (openable_url "https://example.org", openable_url "not a url"
        : string option * string option)];
+  let g = graph all_records attachments in
+  print_s
+    [%sexp
+      ( List.count g.edges ~f:(fun e -> equal_link_kind e.kind Ownership)
+      , List.count g.edges ~f:(fun e -> equal_link_kind e.kind Attachment)
+      : int * int )];
   [%expect
     {|
     ((Work 1 2))
     ((Guide Work))
-    (All No Yes All)
+    "2 projects will be unassigned; 2 resources will be unassigned. Child records will be kept."
+    "3 tasks will be unassigned; 2 project-resource links will be removed. Child records will be kept."
+    "No other records reference this item."
+    (true false true)
     ((https://example.org) ())
+    (11 2)
     |}]
 ;;

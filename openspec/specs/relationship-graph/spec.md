@@ -40,3 +40,24 @@ Selecting a node SHALL open the inspector for the record it represents, includin
 - **WHEN** the user selects the task node linked to Review
 - **THEN** the inspector opens the task assigned to Review
 - **AND** renaming it updates that node's label while the other task keeps its name
+
+### Requirement: Color-code nodes by kind and display a minimap
+
+The graph SHALL visually distinguish Area, Project, Task, and Resource nodes with distinct type accent colors and render a minimap showing scaled node positions and the visible viewport rectangle. Clicking or dragging in the minimap SHALL pan the graph viewport.
+
+#### Scenario: Render mixed node types with distinct colors and minimap
+
+- **GIVEN** the workspace contains at least one Area, Project, Task, and Resource
+- **WHEN** the user opens the Graph tab
+- **THEN** each node renders with its type's accent color bar and remains distinguishable when selected
+- **AND** the minimap overlay renders in the corner reflecting those nodes and the viewport bounds
+
+### Requirement: Adapt graph edge colors to theme and link kind
+
+The graph SHALL render edges using theme-appropriate high-contrast colors for both light and dark palettes, and SHALL visually distinguish direct project-resource attachment links (dashed) from parent ownership links (solid).
+
+#### Scenario: Switch to Dracula theme and inspect graph edges
+
+- **GIVEN** a workspace has an area-to-project link and a project-to-resource attachment link
+- **WHEN** the user switches to `Dracula`
+- **THEN** edges render with bright palette-adapted colors readable against the dark canvas and attachment links render dashed

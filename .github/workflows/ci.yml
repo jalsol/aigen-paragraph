@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libcairo2-dev libsqlite3-dev pkg-config \
+            xvfb xauth dbus-x11 at-spi2-core x11-utils \
+            libx11-dev libxtst-dev python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.4.0
+          dune-cache: true
+
+      - name: Install OCaml dependencies
+        run: opam install . --deps-only --with-test --yes
+
+      - name: Lint opam metadata
+        run: opam lint --warn=-68 paragraph.opam
+
+      - name: Build and run unit/expect tests
+        run: |
+          opam exec -- dune build
+          opam exec -- dune runtest
+
+      - name: Run desktop E2E suite
+        run: opam exec -- dune build @test/e2e/e2e

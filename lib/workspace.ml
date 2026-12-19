@@ -13,6 +13,17 @@ type kind =
 
 type identity = kind * id [@@deriving compare, equal, hash, sexp]
 
+module Identity = struct
+  type t = identity [@@deriving compare, equal, hash, sexp]
+end
+
+let kind_label = function
+  | Area -> "Area"
+  | Project -> "Project"
+  | Task -> "Task"
+  | Resource -> "Resource"
+;;
+
 module Urgency = struct
   type t =
     | None
@@ -344,53 +355,63 @@ let next_actions (tasks : task list) =
   List.filter tasks ~f:(fun task -> not (task.completed || task.inbox || task.archived))
 ;;
 
-let project_progress records (tasks : task list) =
+let project_progress records (all_tasks : task list) =
+  let counts = Hashtbl.create (module Int64) in
+  List.iter all_tasks ~f:(fun task ->
+    Option.iter task.project_id ~f:(fun pid ->
+      Hashtbl.update counts pid ~f:(function
+        | None -> (if task.completed then 1 else 0), 1
+        | Some (done_n, total_n) ->
+          done_n + (if task.completed then 1 else 0), total_n + 1)));
   List.filter_map records ~f:(function
     | Project_record project when not project.archived ->
-      let assigned =
-        List.filter tasks ~f:(fun task ->
-          Option.equal equal_id task.project_id (Some project.id))
-      in
-      let completed = List.count assigned ~f:(fun task -> task.completed) in
-      Some (project, completed, List.length assigned)
+      let completed, total = Option.value (Hashtbl.find counts project.id) ~default:(0, 0) in
+      Some (project, completed, total)
     | _ -> None)
 ;;
 
 let area_summaries (all_areas : area list) (all_projects : project list) (all_tasks : task list) =
+  let active_project_area = Hashtbl.create (module Int64) in
+  let project_counts = Hashtbl.create (module Int64) in
+  List.iter all_projects ~f:(fun project ->
+    if not project.archived
+    then
+      Option.iter project.area_id ~f:(fun area_id ->
+        Hashtbl.set active_project_area ~key:project.id ~data:area_id;
+        Hashtbl.incr project_counts area_id));
+  let task_counts = Hashtbl.create (module Int64) in
+  List.iter all_tasks ~f:(fun task ->
+    if not task.archived
+    then
+      Option.iter task.project_id ~f:(fun pid ->
+        Option.iter (Hashtbl.find active_project_area pid) ~f:(fun area_id ->
+          Hashtbl.incr task_counts area_id)));
   List.filter_map all_areas ~f:(fun area ->
     if area.archived
     then None
-    else (
-      let active_projects =
-        List.filter all_projects ~f:(fun project ->
-          (not project.archived) && Option.equal equal_id project.area_id (Some area.id))
-      in
-      let active_project_ids =
-        List.map active_projects ~f:(fun project -> project.id)
-      in
-      let active_task_count =
-        List.count all_tasks ~f:(fun task ->
-          (not task.archived)
-          &&
-          match task.project_id with
-          | Some project_id -> List.mem active_project_ids project_id ~equal:equal_id
-          | None -> false)
-      in
-      Some (area, List.length active_projects, active_task_count)))
+    else
+      Some
+        ( area
+        , Option.value (Hashtbl.find project_counts area.id) ~default:0
+        , Option.value (Hashtbl.find task_counts area.id) ~default:0 ))
 ;;
 
 let workspace_resources (all_areas : area list) (all_resources : resource list) =
+  let active_areas = Hashtbl.create (module Int64) in
+  List.iter all_areas ~f:(fun area ->
+    if not area.archived then Hashtbl.set active_areas ~key:area.id ~data:area);
   List.filter_map all_resources ~f:(fun resource ->
     if resource.archived
     then None
-    else (
-      match resource.area_id with
-      | None -> None
-      | Some area_id ->
-        List.find_map all_areas ~f:(fun area ->
-          if equal_id area.id area_id && not area.archived
-          then Some (resource, area)
-          else None)))
+    else Option.bind resource.area_id ~f:(fun aid ->
+      Option.map (Hashtbl.find active_areas aid) ~f:(fun area -> resource, area)))
+;;
+
+let matches_search ~query fields =
+  let needle = String.lowercase (String.strip query) in
+  String.is_empty needle
+  || List.exists fields ~f:(fun field ->
+    String.is_substring (String.lowercase field) ~substring:needle)
 ;;
 
 let openable_url source =
@@ -404,14 +425,96 @@ let openable_url source =
   else None
 ;;
 
+type delete_impact =
+  { projects_unassigned : int
+  ; resources_unassigned : int
+  ; tasks_unassigned : int
+  ; links_removed : int
+  }
+[@@deriving compare, equal, sexp]
+
+let delete_impact records attachments (target_kind, target_id) =
+  let empty =
+    { projects_unassigned = 0
+    ; resources_unassigned = 0
+    ; tasks_unassigned = 0
+    ; links_removed = 0
+    }
+  in
+  match target_kind with
+  | Area ->
+    let projects_unassigned =
+      List.count (projects records) ~f:(fun (p : project) ->
+        Option.equal equal_id p.area_id (Some target_id))
+    in
+    let resources_unassigned =
+      List.count (resources records) ~f:(fun (r : resource) ->
+        Option.equal equal_id r.area_id (Some target_id))
+    in
+    { empty with projects_unassigned; resources_unassigned }
+  | Project ->
+    let tasks_unassigned =
+      List.count (tasks records) ~f:(fun (t : task) ->
+        Option.equal equal_id t.project_id (Some target_id))
+    in
+    let links_removed =
+      List.count attachments ~f:(fun (pid, _) -> equal_id pid target_id)
+    in
+    { empty with tasks_unassigned; links_removed }
+  | Resource ->
+    let links_removed =
+      List.count attachments ~f:(fun (_, rid) -> equal_id rid target_id)
+    in
+    { empty with links_removed }
+  | Task -> empty
+;;
+
+let format_delete_impact impact =
+  let plural count singular plural =
+    Printf.sprintf "%d %s" count (if count = 1 then singular else plural)
+  in
+  let parts =
+    List.filter_opt
+      [ Option.some_if
+          (impact.projects_unassigned > 0)
+          (plural impact.projects_unassigned "project will be unassigned" "projects will be unassigned")
+      ; Option.some_if
+          (impact.resources_unassigned > 0)
+          (plural impact.resources_unassigned "resource will be unassigned" "resources will be unassigned")
+      ; Option.some_if
+          (impact.tasks_unassigned > 0)
+          (plural impact.tasks_unassigned "task will be unassigned" "tasks will be unassigned")
+      ; Option.some_if
+          (impact.links_removed > 0)
+          (plural impact.links_removed "project-resource link will be removed" "project-resource links will be removed")
+      ]
+  in
+  match parts with
+  | [] -> "No other records reference this item."
+  | items -> String.concat ~sep:"; " items ^ ". Child records will be kept."
+;;
+
+type link_kind =
+  | Ownership
+  | Attachment
+[@@deriving compare, equal, sexp]
+
+type graph_edge =
+  { source : identity
+  ; target : identity
+  ; kind : link_kind
+  }
+[@@deriving compare, equal, sexp]
+
 type graph =
   { nodes : (identity * string) list
   ; links : (identity * identity) list
+  ; edges : graph_edge list
   }
 
 let graph records attachments =
   let nodes = List.map records ~f:(fun record -> identity record, name record) in
-  let parent_links =
+  let parent_edges =
     List.filter_map records ~f:(fun record ->
       let parent =
         match record with
@@ -420,11 +523,13 @@ let graph records attachments =
         | Task_record task -> Option.map ~f:(fun id -> Project, id) task.project_id
         | Resource_record resource -> Option.map ~f:(fun id -> Area, id) resource.area_id
       in
-      Option.map ~f:(fun parent -> parent, identity record) parent)
+      Option.map ~f:(fun source -> { source; target = identity record; kind = Ownership }) parent)
   in
-  let attachment_links =
+  let attachment_edges =
     List.map attachments ~f:(fun (project, resource) ->
-      (Project, project), (Resource, resource))
+      { source = Project, project; target = Resource, resource; kind = Attachment })
   in
-  { nodes; links = parent_links @ attachment_links }
+  let edges = parent_edges @ attachment_edges in
+  let links = List.map edges ~f:(fun e -> e.source, e.target) in
+  { nodes; links; edges }
 ;;

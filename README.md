@@ -4,11 +4,6 @@
 
 The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Paragraph (C++)](https://github.com/YangTuanAnh/paragraph_cpp)
 
-## How it was built
-
-- **Planning** used the OpenSpec skills with GPT-6.2 Astra (high).
-- **Implementation** used GPT-6.2 Sol (light).
-
 ## Screenshots
 
 ### Task workspace
@@ -18,6 +13,14 @@ The rewrite is based on Yang Tuan Anh’s original C++ application. [Original Pa
 ### Relationship graph
 
 ![Paragraph's Graph tab showing a shared resource linked to two projects, with the resource inspector open](docs/screenshots/graph.png)
+
+## Features
+
+- **Workspace overview**: Two-column layout with **Inbox** and **Next Actions** (two-way completion toggles, urgency/energy indicators with tooltips, right-click delete), **Project progress** bars, active **Areas** summaries (`projects • tasks`), and active **Resources**.
+- **Areas, Projects, Tasks, and Resources tables**: Multi-column tables with live text search, tri-state filters (`Done`, `Inbox`, `Archived`), empty-state **Reset filters**, inline status and enum updates with rollback on failure, clickable parent jump links, right-click context menus, and clickable hyperlinks for `URL` resources.
+- **Inspector & Linked Projects**: Structured selectors for Urgency, Energy, and Resource Type; `YYYY-MM-DD` date entries paired with a calendar picker; **Linked projects** with count badge, removable project chips, live search, and area-grouped picker; cross-navigation (Area -> Resources/Projects/Tasks; Project -> Tasks; Task -> Hierarchy); quick-open URL links; record ID and timestamps; and **Delete** confirmation with impact preview.
+- **Relationship graph**: Type color-coded node cards (Area, Project, Task, Resource), theme-aware edges (solid ownership links, dashed project-resource attachment links), drag repositioning with **Reset layout**, and a pannable minimap.
+- **Menu bar, themes & Settings**: `File -> Quit` (`Ctrl+Q`), `Window -> Inspector` (`Ctrl+I`), 13 persisted color themes (`Light`, `Dark`, `Classic`, `Spectrum`, `Forest Green`, `Amethyst`, `Sapphire`, `Amber Yellow`, `Crimson Vesuvius`, `Rose Quartz`, `Dracula`, `Catppuccin Mocha`, `Gruvbox Hard`), startup window icon, and a **Settings** tab showing the database path with **Open Data Folder**.
 
 ## Getting started
 
@@ -32,24 +35,22 @@ opam exec --switch=paragraph-5.4 -- dune build
 opam exec --switch=paragraph-5.4 -- dune exec paragraph
 ```
 
-## Using the workspace
+## Architecture
 
-- Create areas, projects, tasks, and resources from their tabs. Select a record to edit its details in the inspector, then click **Save**.
-- Assign projects and resources to an area, and tasks to a project. A resource can also link to multiple projects independently of its area.
-- New tasks start in **Inbox**. Clear the Inbox flag to move an incomplete, unarchived task to **Next Actions**. Complete tasks there and see the counts update under **Project progress**.
-- In **Graph**, click a node to open its inspector or drag it to reposition it. Connected edges follow the node. Positions last for the current session. **Reset layout** restores the automatic arrangement.
+- `lib/` (`paragraph_workspace`): Display-independent domain model (`workspace.mli`, `workspace.ml`) with `O(N)` summaries and delete impact analysis, SQLite persistence (`store.mli`, `store.ml`) returning `Or_error.t` with column-name row decoding, and build-time embedded SQL migrations (`lib/migrations/*.sql` + `lib/gen_migrations.ml`).
+- `bin/`: Modular GTK 3 / Cairo desktop UI (`app_state.ml`, `ui_helpers.ml`, `list_views.ml`, `workspace_view.ml`, `inspector_view.ml`, `settings_view.ml`, `themes.ml`, `graph_view.ml`, `paragraph.ml`).
 
-## Workspace data
+## Workspace data & migrations
 
-Paragraph creates a database on first launch and reopens it on subsequent launches. The default path is `$XDG_DATA_HOME/paragraph/workspace.sqlite3`, or `~/.local/share/paragraph/workspace.sqlite3` when `XDG_DATA_HOME` is unset.
+Paragraph creates a database on first launch and migrates older schemas atomically via numbered SQL files in `lib/migrations/` (embedded at build time and tracked in `schema_migrations` alongside `PRAGMA user_version`). To add a schema migration, add the next `NNN_description.sql` file in `lib/migrations/`.
 
-To open a separate workspace, set `PARAGRAPH_DB` to a writable file path in an existing directory.
+The default path is `$XDG_DATA_HOME/paragraph/workspace.sqlite3`, or `~/.local/share/paragraph/workspace.sqlite3` when `XDG_DATA_HOME` is unset. To open a separate workspace, set `PARAGRAPH_DB` to a writable file path in an existing directory.
 
 ```sh
 PARAGRAPH_DB=/tmp/paragraph-demo.sqlite3 opam exec --switch=paragraph-5.4 -- dune exec paragraph
 ```
 
-This rewrite starts with a new workspace. Importing databases from the original C++ application is outside its scope.
+Importing databases from the original C++ application is outside scope.
 
 ## Testing
 
@@ -58,6 +59,6 @@ opam exec --switch=paragraph-5.4 -- dune runtest
 opam exec --switch=paragraph-5.4 -- dune build @test/e2e/e2e
 ```
 
-`dune runtest` runs Jane Street expect and inline tests for workspace rules and SQLite behavior, including reopening a database and rolling back a failed save. The desktop suite launches Paragraph under Xvfb with a temporary database and exercises editing, save retry, individual graph-node dragging, and persistence across restarts.
+`dune runtest` runs Jane Street expect and inline tests covering workspace rules, typed enums, delete impact, search, `Or_error` persistence, `v1 -> v2 -> v3` migrations, settings persistence, rollback on failed edits/deletes, and unsupported schema rejection. The desktop suite launches Paragraph under Xvfb with a temporary database and exercises record editing, save/delete/inline failure rollback, calendar picking, Linked Projects search and chips, list search and Reset filters, graph dragging/colors/minimap, theme persistence, and restarts.
 
 The desktop suite requires `xvfb-run` with `xauth`, `dbus-run-session`, `at-spi2-registryd`, `xwininfo`, X11 and XTest libraries, a C compiler with X11 development headers, and Python 3 with PyGObject and the AT-SPI and GTK 3 introspection bindings. It uses `/usr/bin/python3` by default. Set `PARAGRAPH_TEST_PYTHON` to use another interpreter with those bindings.

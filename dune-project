@@ -2,6 +2,10 @@
 (name paragraph)
 (generate_opam_files true)
 
+(maintainers "jalsol <nqtruong.1002@gmail.com>")
+(authors "jalsol <nqtruong.1002@gmail.com>")
+(source (github jalsol/aigen-paragraph))
+
 (package
  (name paragraph)
  (synopsis "Local desktop task and reference workspace")

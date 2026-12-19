@@ -2,14 +2,16 @@ open! Core
 open Paragraph_workspace
 open Workspace
 
+let ok_exn = Or_error.ok_exn
+
 let with_workspace test =
   let path = Filename_unix.temp_file "paragraph-test-" ".sqlite3" in
   Exn.protect ~finally:(fun () -> Core_unix.unlink path) ~f:(fun () -> test path)
 ;;
 
 let connect path use =
-  let db = Store.open_workspace path in
-  Exn.protect ~finally:(fun () -> Store.close db) ~f:(fun () -> use db)
+  let db = ok_exn (Store.open_workspace path) in
+  Exn.protect ~finally:(fun () -> ok_exn (Store.close db)) ~f:(fun () -> use db)
 ;;
 
 let strip_ts = function
@@ -30,7 +32,7 @@ let assert_has_timestamps record =
 let%test_unit "fresh workspaces enable foreign keys on every connection" =
   with_workspace (fun path ->
     let check_empty db =
-      let snapshot = Store.snapshot db in
+      let snapshot = ok_exn (Store.snapshot db) in
       [%test_eq: record list] snapshot.records [];
       [%test_eq: (id * id) list] snapshot.attachments [];
       let invalid =
@@ -46,12 +48,34 @@ let%test_unit "fresh workspaces enable foreign keys on every connection" =
           ; updated_at = ""
           }
       in
-      match Store.create db invalid with
-      | _ -> failwith "Accepted a missing parent"
-      | exception Store.Error _ -> ()
+      assert (Result.is_error (Store.create db invalid))
     in
     connect path check_empty;
     connect path check_empty)
+;;
+
+let%test_unit "unsupported future schema version fails cleanly" =
+  with_workspace (fun path ->
+    let raw = Sqlite3.db_open path in
+    Exn.protect
+      ~finally:(fun () -> ignore (Sqlite3.db_close raw))
+      ~f:(fun () -> assert (Sqlite3.Rc.is_success (Sqlite3.exec raw "PRAGMA user_version = 99")));
+    match Store.open_workspace path with
+    | Ok _ -> failwith "Opened unsupported future schema"
+    | Error err ->
+      assert (String.is_substring (Error.to_string_hum err) ~substring:"99"))
+;;
+
+let%test_unit "settings persist across reopen" =
+  with_workspace (fun path ->
+    connect path (fun db ->
+      [%test_eq: string option] (ok_exn (Store.get_setting db ~key:"theme")) None;
+      ok_exn (Store.set_setting db ~key:"theme" ~value:"Dracula");
+      ok_exn (Store.set_setting db ~key:"theme" ~value:"Gruvbox Hard"));
+    connect path (fun db ->
+      [%test_eq: string option]
+        (ok_exn (Store.get_setting db ~key:"theme"))
+        (Some "Gruvbox Hard")))
 ;;
 
 let%test_unit "all record types round-trip and keep their identities after reassignment" =
@@ -72,7 +96,7 @@ let%test_unit "all record types round-trip and keep their identities after reass
           ; updated_at = ""
           }
         in
-        let area = { area with id = Store.create db (Area_record area) } in
+        let area = { area with id = ok_exn (Store.create db (Area_record area)) } in
         let project =
           { id = 0L
           ; name = "Draft"
@@ -85,9 +109,13 @@ let%test_unit "all record types round-trip and keep their identities after reass
           ; updated_at = ""
           }
         in
-        let draft = { project with id = Store.create db (Project_record project) } in
+        let draft =
+          { project with id = ok_exn (Store.create db (Project_record project)) }
+        in
         let project = { project with name = "Review"; completed = false } in
-        let review = { project with id = Store.create db (Project_record project) } in
+        let review =
+          { project with id = ok_exn (Store.create db (Project_record project)) }
+        in
         let task =
           { id = 0L
           ; name = "Check references"
@@ -103,7 +131,7 @@ let%test_unit "all record types round-trip and keep their identities after reass
           ; updated_at = ""
           }
         in
-        let task = { task with id = Store.create db (Task_record task) } in
+        let task = { task with id = ok_exn (Store.create db (Task_record task)) } in
         let resource =
           { id = 0L
           ; name = "Style guide"
@@ -116,16 +144,16 @@ let%test_unit "all record types round-trip and keep their identities after reass
           }
         in
         let resource =
-          { resource with id = Store.create db (Resource_record resource) }
+          { resource with id = ok_exn (Store.create db (Resource_record resource)) }
         in
         area, draft, review, task, resource)
     in
     let area, draft, review, task, resource = records in
     connect path (fun db ->
-      let loaded_areas = Store.load db Area in
-      let loaded_projects = Store.load db Project in
-      let loaded_tasks = Store.load db Task in
-      let loaded_resources = Store.load db Resource in
+      let loaded_areas = ok_exn (Store.load db Area) in
+      let loaded_projects = ok_exn (Store.load db Project) in
+      let loaded_tasks = ok_exn (Store.load db Task) in
+      let loaded_resources = ok_exn (Store.load db Resource) in
       List.iter
         (loaded_areas @ loaded_projects @ loaded_tasks @ loaded_resources)
         ~f:assert_has_timestamps;
@@ -136,28 +164,28 @@ let%test_unit "all record types round-trip and keep their identities after reass
       [%test_eq: record list] (strip_all loaded_tasks) [ Task_record task ];
       [%test_eq: record list] (strip_all loaded_resources) [ Resource_record resource ];
       let moved = Task_record { task with project_id = Some review.id } in
-      Store.update db moved;
-      [%test_eq: record list] (strip_all (Store.load db Task)) [ moved ];
-      Store.update db (Task_record { task with project_id = None });
-      Store.update db (Project_record { draft with area_id = None });
-      Store.update db (Resource_record { resource with area_id = None });
-      Store.update db (Area_record { area with category = "Shared" }));
+      ok_exn (Store.update db moved);
+      [%test_eq: record list] (strip_all (ok_exn (Store.load db Task))) [ moved ];
+      ok_exn (Store.update db (Task_record { task with project_id = None }));
+      ok_exn (Store.update db (Project_record { draft with area_id = None }));
+      ok_exn (Store.update db (Resource_record { resource with area_id = None }));
+      ok_exn (Store.update db (Area_record { area with category = "Shared" })));
     connect path (fun db ->
       [%test_eq: record list]
-        (strip_all (Store.load db Task))
+        (strip_all (ok_exn (Store.load db Task)))
         [ Task_record { task with project_id = None } ];
       [%test_eq: record list]
-        (strip_all (Store.load db Project))
+        (strip_all (ok_exn (Store.load db Project)))
         [ Project_record { draft with area_id = None }; Project_record review ];
       [%test_eq: record list]
-        (strip_all (Store.load db Resource))
+        (strip_all (ok_exn (Store.load db Resource)))
         [ Resource_record { resource with area_id = None } ];
       [%test_eq: record list]
-        (strip_all (Store.load db Area))
+        (strip_all (ok_exn (Store.load db Area)))
         [ Area_record { area with category = "Shared" } ]))
 ;;
 
-let%test_unit "v1 database migrates atomically to v2 preserving rows and links" =
+let%test_unit "v1 database migrates atomically through v2 to v3 preserving rows and links" =
   with_workspace (fun path ->
     let raw = Sqlite3.db_open path in
     Exn.protect
@@ -198,26 +226,30 @@ PRAGMA user_version = 1;
         in
         assert (Sqlite3.Rc.is_success (Sqlite3.exec raw sql)));
     connect path (fun db ->
-      let snap = Store.snapshot db in
+      let snap = ok_exn (Store.snapshot db) in
       List.iter snap.records ~f:assert_has_timestamps;
       [%test_eq: (id * id) list] snap.attachments [ 1L, 1L ];
-      (match Store.load db Area with
+      ok_exn (Store.set_setting db ~key:"theme" ~value:"Dracula");
+      [%test_eq: string option]
+        (ok_exn (Store.get_setting db ~key:"theme"))
+        (Some "Dracula");
+      (match ok_exn (Store.load db Area) with
        | [ Area_record a ] ->
          [%test_eq: string] a.name "Work";
          [%test_eq: bool] a.completed false;
          [%test_eq: bool] a.archived false
        | _ -> failwith "Expected migrated area");
-      (match Store.load db Project with
+      (match ok_exn (Store.load db Project) with
        | [ Project_record p ] ->
          [%test_eq: string] p.name "Draft";
          [%test_eq: bool] p.completed false
        | _ -> failwith "Expected migrated project");
-      (match Store.load db Task with
+      (match ok_exn (Store.load db Task) with
        | [ Task_record t ] ->
          [%test_eq: Urgency.t] t.urgency Urgency.High;
          [%test_eq: Energy.t] t.energy Energy.None
        | _ -> failwith "Expected migrated task");
-      match Store.load db Resource with
+      match ok_exn (Store.load db Resource) with
       | [ Resource_record r ] ->
         [%test_eq: Resource_type.t] r.resource_type Resource_type.Url;
         [%test_eq: bool] r.archived false
@@ -228,65 +260,62 @@ PRAGMA user_version = 1;
       ~f:(fun () ->
         let stmt = Sqlite3.prepare raw "PRAGMA user_version" in
         assert (Poly.equal (Sqlite3.step stmt) Sqlite3.Rc.ROW);
-        [%test_eq: int] (Sqlite3.column_int stmt 0) 2;
+        [%test_eq: int] (Sqlite3.column_int stmt 0) 3;
         ignore (Sqlite3.finalize stmt)))
 ;;
 
 let%test_unit "deleting records unassigns children and drops links transactionally" =
   with_workspace (fun path ->
     connect path (fun db ->
-      let work = Store.create db (new_record Area "Work") in
+      let work = ok_exn (Store.create db (new_record Area "Work")) in
       let draft =
         match new_record Project "Draft" with
-        | Project_record p -> Store.create db (Project_record { p with area_id = Some work })
+        | Project_record p ->
+          ok_exn (Store.create db (Project_record { p with area_id = Some work }))
         | _ -> assert false
       in
       let style =
         match new_record Resource "Style guide" with
         | Resource_record r ->
-          Store.save_resource db { r with area_id = Some work } [ draft ]
+          ok_exn (Store.save_resource db { r with area_id = Some work } [ draft ])
         | _ -> assert false
       in
       let task =
         match new_record Task "Check" with
-        | Task_record t -> Store.create db (Task_record { t with project_id = Some draft })
+        | Task_record t ->
+          ok_exn (Store.create db (Task_record { t with project_id = Some draft }))
         | _ -> assert false
       in
-      (* Delete Work -> Draft & Style guide remain unassigned *)
-      Store.delete db (Area, work);
-      [%test_eq: record list] (Store.load db Area) [];
-      (match Store.load db Project with
+      ok_exn (Store.delete db (Area, work));
+      [%test_eq: record list] (ok_exn (Store.load db Area)) [];
+      (match ok_exn (Store.load db Project) with
        | [ Project_record p ] -> [%test_eq: id option] p.area_id None
        | _ -> failwith "Expected Draft preserved");
-      (match Store.load db Resource with
+      (match ok_exn (Store.load db Resource) with
        | [ Resource_record r ] -> [%test_eq: id option] r.area_id None
        | _ -> failwith "Expected Style guide preserved");
-      (* Delete Draft -> task remains unassigned, join row gone, Style guide remains *)
-      Store.delete db (Project, draft);
-      [%test_eq: record list] (Store.load db Project) [];
-      [%test_eq: (id * id) list] (Store.attachments db) [];
-      (match Store.load db Task with
+      ok_exn (Store.delete db (Project, draft));
+      [%test_eq: record list] (ok_exn (Store.load db Project)) [];
+      [%test_eq: (id * id) list] (ok_exn (Store.attachments db)) [];
+      (match ok_exn (Store.load db Task) with
        | [ Task_record t ] -> [%test_eq: id option] t.project_id None
        | _ -> failwith "Expected task preserved");
-      [%test_eq: int] (List.length (Store.load db Resource)) 1;
-      (* Deleting missing record fails cleanly *)
-      (match Store.delete db (Task, 999L) with
-       | () -> failwith "Deleted missing task"
-       | exception Store.Error _ -> ());
-      Store.delete db (Resource, style);
-      Store.delete db (Task, task);
-      [%test_eq: record list] (Store.snapshot db).records []))
+      [%test_eq: int] (List.length (ok_exn (Store.load db Resource))) 1;
+      assert (Result.is_error (Store.delete db (Task, 999L)));
+      ok_exn (Store.delete db (Resource, style));
+      ok_exn (Store.delete db (Task, task));
+      [%test_eq: record list] (ok_exn (Store.snapshot db)).records []))
 ;;
 
 let%test_unit "failed delete rolls back unassignments" =
   with_workspace (fun path ->
     let work, draft =
       connect path (fun db ->
-        let work = Store.create db (new_record Area "Work") in
+        let work = ok_exn (Store.create db (new_record Area "Work")) in
         let draft =
           match new_record Project "Draft" with
           | Project_record p ->
-            Store.create db (Project_record { p with area_id = Some work })
+            ok_exn (Store.create db (Project_record { p with area_id = Some work }))
           | _ -> assert false
         in
         work, draft)
@@ -302,11 +331,9 @@ let%test_unit "failed delete rolls back unassignments" =
                "CREATE TRIGGER fail_area_del BEFORE DELETE ON areas BEGIN SELECT \
                 RAISE(ABORT, 'blocked'); END")));
     connect path (fun db ->
-      (match Store.delete db (Area, work) with
-       | () -> failwith "Should have failed"
-       | exception Store.Error _ -> ());
-      [%test_eq: int] (List.length (Store.load db Area)) 1;
-      match Store.load db Project with
+      assert (Result.is_error (Store.delete db (Area, work)));
+      [%test_eq: int] (List.length (ok_exn (Store.load db Area))) 1;
+      match ok_exn (Store.load db Project) with
       | [ Project_record p ] ->
         [%test_eq: id] p.id draft;
         [%test_eq: id option] p.area_id (Some work)
@@ -317,21 +344,21 @@ let%test_unit "duplicate attachments collapse and detaching preserves the remain
   with_workspace (fun path ->
     let draft, review, resource_id =
       connect path (fun db ->
-        let draft = Store.create db (new_record Project "Draft") in
-        let review = Store.create db (new_record Project "Review") in
-        let resource_id = Store.create db (new_record Resource "Style guide") in
-        Store.attach db ~project_id:draft ~resource_id;
-        Store.attach db ~project_id:draft ~resource_id;
-        Store.attach db ~project_id:review ~resource_id;
+        let draft = ok_exn (Store.create db (new_record Project "Draft")) in
+        let review = ok_exn (Store.create db (new_record Project "Review")) in
+        let resource_id = ok_exn (Store.create db (new_record Resource "Style guide")) in
+        ok_exn (Store.attach db ~project_id:draft ~resource_id);
+        ok_exn (Store.attach db ~project_id:draft ~resource_id);
+        ok_exn (Store.attach db ~project_id:review ~resource_id);
         [%test_eq: (id * id) list]
-          (Store.attachments db)
+          (ok_exn (Store.attachments db))
           [ draft, resource_id; review, resource_id ];
         draft, review, resource_id)
     in
-    connect path (fun db -> Store.detach db ~project_id:draft ~resource_id);
+    connect path (fun db -> ok_exn (Store.detach db ~project_id:draft ~resource_id));
     connect path (fun db ->
-      [%test_eq: (id * id) list] (Store.attachments db) [ review, resource_id ];
-      match Store.load db Resource with
+      [%test_eq: (id * id) list] (ok_exn (Store.attachments db)) [ review, resource_id ];
+      match ok_exn (Store.load db Resource) with
       | [ Resource_record resource ] ->
         [%test_eq: id] resource.id resource_id;
         [%test_eq: id option] resource.area_id None
@@ -341,7 +368,7 @@ let%test_unit "duplicate attachments collapse and detaching preserves the remain
 let%test_unit "saved assignments drive graph edges after moving and clearing a task" =
   with_workspace (fun path ->
     connect path (fun db ->
-      let work = Store.create db (new_record Area "Work") in
+      let work = ok_exn (Store.create db (new_record Area "Work")) in
       let project name =
         Project_record
           { id = 0L
@@ -355,7 +382,7 @@ let%test_unit "saved assignments drive graph edges after moving and clearing a t
           ; updated_at = ""
           }
       in
-      let draft = Store.create db (project "Draft") in
+      let draft = ok_exn (Store.create db (project "Draft")) in
       let resource =
         Resource_record
           { id = 0L
@@ -368,17 +395,17 @@ let%test_unit "saved assignments drive graph edges after moving and clearing a t
           ; updated_at = ""
           }
       in
-      let style = Store.create db resource in
+      let style = ok_exn (Store.create db resource) in
       let task =
         match new_record Task "Check references" with
         | Task_record task -> task
         | _ -> assert false
       in
       let assigned = { task with project_id = Some draft } in
-      let task_id = Store.create db (Task_record assigned) in
-      let alone = Store.create db (Task_record task) in
+      let task_id = ok_exn (Store.create db (Task_record assigned)) in
+      let alone = ok_exn (Store.create db (Task_record task)) in
       let read_graph () =
-        let snapshot = Store.snapshot db in
+        let snapshot = ok_exn (Store.snapshot db) in
         graph snapshot.records snapshot.attachments
       in
       let initial = read_graph () in
@@ -392,18 +419,19 @@ let%test_unit "saved assignments drive graph edges after moving and clearing a t
         ; (Project, draft), (Task, task_id)
         ; (Area, work), (Resource, style)
         ];
-      let review = Store.create db (project "Review") in
+      let review = ok_exn (Store.create db (project "Review")) in
       let task_links graph =
         List.filter graph.links ~f:(fun (_, target) ->
           equal_identity target (Task, task_id))
       in
-      Store.update
-        db
-        (Task_record { assigned with id = task_id; project_id = Some review });
+      ok_exn
+        (Store.update
+           db
+           (Task_record { assigned with id = task_id; project_id = Some review }));
       [%test_eq: (identity * identity) list]
         (task_links (read_graph ()))
         [ (Project, review), (Task, task_id) ];
-      Store.update db (Task_record { task with id = task_id });
+      ok_exn (Store.update db (Task_record { task with id = task_id }));
       [%test_eq: (identity * identity) list] (task_links (read_graph ())) [];
       [%test_eq: string option]
         (List.Assoc.find (read_graph ()).nodes (Task, task_id) ~equal:equal_identity)
@@ -414,32 +442,30 @@ let%test_unit "a failed attachment save rolls back edits and links before retry"
   with_workspace (fun path ->
     let draft, review, original, edited =
       connect path (fun db ->
-        let draft = Store.create db (new_record Project "Draft") in
-        let review = Store.create db (new_record Project "Review") in
+        let draft = ok_exn (Store.create db (new_record Project "Draft")) in
+        let review = ok_exn (Store.create db (new_record Project "Review")) in
         let resource =
           match new_record Resource "Style guide" with
           | Resource_record resource -> resource
           | _ -> assert false
         in
-        let id = Store.save_resource db resource [ draft ] in
+        let id = ok_exn (Store.save_resource db resource [ draft ]) in
         let original = { resource with id } in
         let edited = { original with source = "https://example.org/style" } in
-        (match Store.save_resource db edited [ review; 999L ] with
-         | _ -> failwith "Accepted a missing project"
-         | exception Store.Error _ -> ());
+        assert (Result.is_error (Store.save_resource db edited [ review; 999L ]));
         draft, review, original, edited)
     in
     connect path (fun db ->
       [%test_eq: record list]
-        (strip_all (Store.load db Resource))
+        (strip_all (ok_exn (Store.load db Resource)))
         [ Resource_record original ];
-      [%test_eq: (id * id) list] (Store.attachments db) [ draft, original.id ];
-      [%test_eq: id] (Store.save_resource db edited [ review ]) original.id);
+      [%test_eq: (id * id) list] (ok_exn (Store.attachments db)) [ draft, original.id ];
+      [%test_eq: id] (ok_exn (Store.save_resource db edited [ review ])) original.id);
     connect path (fun db ->
       [%test_eq: record list]
-        (strip_all (Store.load db Resource))
+        (strip_all (ok_exn (Store.load db Resource)))
         [ Resource_record edited ];
-      [%test_eq: (id * id) list] (Store.attachments db) [ review, original.id ]))
+      [%test_eq: (id * id) list] (ok_exn (Store.attachments db)) [ review, original.id ]))
 ;;
 
 let%test_unit "completing and inline updates preserve newer concurrent edits" =
@@ -450,20 +476,20 @@ let%test_unit "completing and inline updates preserve newer concurrent edits" =
         | Task_record task -> task
         | _ -> assert false
       in
-      let id = Store.create view (Task_record task) in
+      let id = ok_exn (Store.create view (Task_record task)) in
       let original = { task with id } in
-      let snapshot = Store.snapshot view in
+      let snapshot = ok_exn (Store.snapshot view) in
       let edited = { original with name = "Updated elsewhere"; urgency = Urgency.High } in
-      connect path (fun editor -> Store.update editor (Task_record edited));
+      connect path (fun editor -> ok_exn (Store.update editor (Task_record edited)));
       [%test_eq: record list] (strip_all snapshot.records) [ Task_record original ];
-      Store.complete_task view id;
-      Store.set_task_energy view id Energy.Hard;
-      let snapshot = Store.snapshot view in
+      ok_exn (Store.complete_task view id);
+      ok_exn (Store.set_task_energy view id Energy.Hard);
+      let snapshot = ok_exn (Store.snapshot view) in
       [%test_eq: record list]
         (strip_all snapshot.records)
         [ Task_record { edited with completed = true; energy = Energy.Hard } ];
-      Store.set_task_completed view id false;
-      let snapshot = Store.snapshot view in
+      ok_exn (Store.set_task_completed view id false);
+      let snapshot = ok_exn (Store.snapshot view) in
       [%test_eq: record list]
         (strip_all snapshot.records)
         [ Task_record { edited with completed = false; energy = Energy.Hard } ]))
