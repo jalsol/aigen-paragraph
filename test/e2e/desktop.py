@@ -2,6 +2,7 @@ import ctypes
 from functools import partial
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -634,6 +635,18 @@ def wait_scrolled_textview(root, idx=0):
     raise AssertionError(f"Expected scrolled textview {idx} under {root.get_name()!r}")
 
 
+def find_window_id(name="Paragraph"):
+    tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
+    for match in re.finditer(
+        rf'^\s+(0x[0-9a-fA-F]+)\s+"{re.escape(name)}":', tree, re.MULTILINE
+    ):
+        candidate = match.group(1)
+        info = subprocess.check_output(["xwininfo", "-id", candidate], text=True)
+        if "Map State: IsViewable" in info and "Class: InputOutput" in info:
+            return candidate
+    raise AssertionError(f"Expected viewable X11 window named {name!r}")
+
+
 def check_markdown_editor_create_and_sync(database, close_window):
     tab("Tasks")
     tasks_panel = active_tab_panel()
@@ -729,8 +742,7 @@ def check_markdown_editor_create_and_sync(database, close_window):
     assert field("Name") == "Write spec"
     assert A.Text.get_text(wait_scrolled_textview(inspector_root(), 0), 0, -1) == "Temporary unsaved edit"
     # Unsaved-changes guard on window close: Cancel keeps window alive
-    info = subprocess.check_output(["xwininfo", "-name", "Paragraph"], text=True)
-    window_id = info.split("Window id:", 1)[1].split()[0]
+    window_id = find_window_id("Paragraph")
     subprocess.run([close_window, window_id], check=True)
     dlg = find("Unsaved notes", "dialog")
     action("Cancel", "button", root=dlg)
@@ -768,8 +780,7 @@ def run_desktop(executable, database, close_window, *scenarios):
                 scenario()
                 name = scenario.func.__name__ if isinstance(scenario, partial) else scenario.__name__
                 print(f"Passed {name}", flush=True)
-            info = subprocess.check_output(["xwininfo", "-name", "Paragraph"], text=True)
-            window_id = info.split("Window id:", 1)[1].split()[0]
+            window_id = find_window_id("Paragraph")
             subprocess.run([close_window, window_id], check=True)
             assert app.wait(timeout=5) == 0
         finally:
