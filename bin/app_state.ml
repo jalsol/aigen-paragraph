@@ -147,6 +147,7 @@ let set_theme t (palette : Themes.palette) =
   t.theme <- palette;
   Themes.apply palette;
   t.redraw_graph ();
+  t.window#misc#queue_draw ();
   ignore (Store.set_setting t.db ~key:"theme" ~value:palette.name)
 ;;
 

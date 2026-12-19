@@ -3,6 +3,34 @@ open Paragraph_workspace
 open Workspace
 open Ui_helpers
 
+let urgency_bars = function
+  | Urgency.None -> 0, (0., 0., 0.)
+  | Urgency.Low -> 1, (0.24, 0.56, 0.80)
+  | Urgency.Medium -> 2, (0.90, 0.56, 0.10)
+  | Urgency.High -> 3, (0.86, 0.24, 0.24)
+;;
+
+let draw_urgency_icon (state : App_state.t) urgency ~packing =
+  let area = GMisc.drawing_area ~packing () in
+  area#misc#set_size_request ~width:18 ~height:18 ();
+  area#misc#set_tooltip_text (Urgency.tooltip urgency);
+  let active_count, (ar, ag, ab) = urgency_bars urgency in
+  ignore
+    (area#misc#connect#draw ~callback:(fun ctx ->
+       let alloc = area#misc#allocation in
+       let baseline = (Float.of_int alloc.Gtk.height +. 12.) /. 2. in
+       let mr, mg, mb = state.theme.Themes.node_muted in
+       let bars = [| 2., 5.; 7.25, 8.5; 12.5, 12. |] in
+       Array.iteri bars ~f:(fun idx (x, h) ->
+         if idx < active_count
+         then Cairo.set_source_rgb ctx ar ag ab
+         else Cairo.set_source_rgba ctx mr mg mb 0.30;
+         Cairo.rectangle ctx x (baseline -. h) ~w:3.5 ~h;
+         Cairo.fill ctx);
+       true));
+  area
+;;
+
 let create (state : App_state.t) ~packing =
   let scroll =
     GBin.scrolled_window ~hpolicy:`AUTOMATIC ~vpolicy:`AUTOMATIC ~packing ()
@@ -50,14 +78,7 @@ let create (state : App_state.t) ~packing =
       cb#misc#set_tooltip_text
         (if task.completed then "Mark incomplete" else "Mark complete");
       row#pack cb#coerce;
-      let urg =
-        GMisc.label
-          ~text:(Urgency.short_label task.urgency)
-          ~width:16
-          ~packing:(fun w -> row#pack w)
-          ()
-      in
-      urg#misc#set_tooltip_text (Urgency.tooltip task.urgency);
+      ignore (draw_urgency_icon state task.urgency ~packing:(fun w -> row#pack w));
       let eng =
         GMisc.label
           ~text:(Energy.short_label task.energy)
