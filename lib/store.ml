@@ -48,32 +48,88 @@ let transaction ?(write = true) db work =
     raise exn
 ;;
 
-let schema =
+let schema_v2 =
   {|
 CREATE TABLE areas (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT,
+  due_date TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE projects (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
-  area_id INTEGER REFERENCES areas(id), start_date TEXT, due_date TEXT,
-  archived INTEGER NOT NULL
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  area_id INTEGER REFERENCES areas(id),
+  start_date TEXT,
+  due_date TEXT,
+  done INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE tasks (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
-  project_id INTEGER REFERENCES projects(id), start_date TEXT, due_date TEXT,
-  urgency TEXT NOT NULL, energy TEXT NOT NULL, completed INTEGER NOT NULL,
-  inbox INTEGER NOT NULL, archived INTEGER NOT NULL
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  project_id INTEGER REFERENCES projects(id),
+  start_date TEXT,
+  due_date TEXT,
+  urgency TEXT NOT NULL,
+  energy TEXT NOT NULL,
+  completed INTEGER NOT NULL,
+  inbox INTEGER NOT NULL,
+  archived INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE resources (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
-  area_id INTEGER REFERENCES areas(id), resource_type TEXT NOT NULL, source TEXT NOT NULL
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  area_id INTEGER REFERENCES areas(id),
+  resource_type TEXT NOT NULL,
+  source TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE project_resources (
   project_id INTEGER NOT NULL REFERENCES projects(id),
   resource_id INTEGER NOT NULL REFERENCES resources(id),
   PRIMARY KEY (project_id, resource_id)
 );
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
+|}
+;;
+
+let migrate_v1_to_v2 =
+  {|
+ALTER TABLE areas ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE areas ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE areas ADD COLUMN start_date TEXT;
+ALTER TABLE areas ADD COLUMN due_date TEXT;
+ALTER TABLE areas ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE areas ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+UPDATE areas SET created_at = datetime('now'), updated_at = datetime('now');
+
+ALTER TABLE projects ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE projects ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+UPDATE projects SET created_at = datetime('now'), updated_at = datetime('now');
+
+ALTER TABLE tasks ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET created_at = datetime('now'), updated_at = datetime('now');
+
+ALTER TABLE resources ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE resources ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE resources ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+UPDATE resources SET created_at = datetime('now'), updated_at = datetime('now');
+
+PRAGMA user_version = 2;
 |}
 ;;
 
@@ -86,8 +142,9 @@ let open_workspace path =
     exec db "PRAGMA foreign_keys = ON";
     transaction db (fun () ->
       match query db "PRAGMA user_version" [] (fun row -> Sql.column_int row 0) with
-      | [ 0 ] -> exec db schema
-      | [ 1 ] -> ()
+      | [ 0 ] -> exec db schema_v2
+      | [ 1 ] -> exec db migrate_v1_to_v2
+      | [ 2 ] -> ()
       | _ -> raise (Error "Unsupported workspace schema version"));
     db
   with
@@ -109,15 +166,32 @@ let optional encode = function
 
 let date = optional (fun value -> text (Date.to_string value))
 
+let table_name = function
+  | Area -> "areas"
+  | Project -> "projects"
+  | Task -> "tasks"
+  | Resource -> "resources"
+;;
+
 let fields = function
-  | Area_record a -> "areas", "name,category", [ text a.name; text a.category ]
+  | Area_record a ->
+    ( "areas"
+    , "name,category,done,archived,start_date,due_date"
+    , [ text a.name
+      ; text a.category
+      ; flag a.completed
+      ; flag a.archived
+      ; date a.start_date
+      ; date a.due_date
+      ] )
   | Project_record p ->
     ( "projects"
-    , "name,area_id,start_date,due_date,archived"
+    , "name,area_id,start_date,due_date,done,archived"
     , [ text p.name
       ; optional id p.area_id
       ; date p.start_date
       ; date p.due_date
+      ; flag p.completed
       ; flag p.archived
       ] )
   | Task_record t ->
@@ -127,16 +201,21 @@ let fields = function
       ; optional id t.project_id
       ; date t.start_date
       ; date t.due_date
-      ; text t.urgency
-      ; text t.energy
+      ; text (Urgency.to_string t.urgency)
+      ; text (Energy.to_string t.energy)
       ; flag t.completed
       ; flag t.inbox
       ; flag t.archived
       ] )
   | Resource_record r ->
     ( "resources"
-    , "name,area_id,resource_type,source"
-    , [ text r.name; optional id r.area_id; text r.resource_type; text r.source ] )
+    , "name,area_id,resource_type,source,archived"
+    , [ text r.name
+      ; optional id r.area_id
+      ; text (Resource_type.to_string r.resource_type)
+      ; text r.source
+      ; flag r.archived
+      ] )
 ;;
 
 let create db record =
@@ -144,7 +223,12 @@ let create db record =
   let placeholders = String.concat ~sep:"," (List.map ~f:(fun _ -> "?") values) in
   execute
     db
-    (Printf.sprintf "INSERT INTO %s (%s) VALUES (%s)" table columns placeholders)
+    (Printf.sprintf
+       "INSERT INTO %s (%s,created_at,updated_at) VALUES \
+        (%s,datetime('now'),datetime('now'))"
+       table
+       columns
+       placeholders)
     values;
   Sql.last_insert_rowid db
 ;;
@@ -158,14 +242,89 @@ let update db record =
   in
   execute
     db
-    (Printf.sprintf "UPDATE %s SET %s WHERE id=?" table assignments)
+    (Printf.sprintf
+       "UPDATE %s SET %s,updated_at=datetime('now') WHERE id=?"
+       table
+       assignments)
     (values @ [ id (snd (identity record)) ]);
   if Sql.changes db <> 1 then raise (Error "Record no longer exists")
 ;;
 
-let complete_task db task_id =
-  execute db "UPDATE tasks SET completed=1 WHERE id=?" [ id task_id ];
-  if Sql.changes db <> 1 then raise (Error "Task no longer exists")
+let delete db (kind, record_id) =
+  transaction db (fun () ->
+    (match kind with
+     | Area ->
+       execute
+         db
+         "UPDATE projects SET area_id=NULL,updated_at=datetime('now') WHERE area_id=?"
+         [ id record_id ];
+       execute
+         db
+         "UPDATE resources SET area_id=NULL,updated_at=datetime('now') WHERE area_id=?"
+         [ id record_id ]
+     | Project ->
+       execute
+         db
+         "UPDATE tasks SET project_id=NULL,updated_at=datetime('now') WHERE project_id=?"
+         [ id record_id ];
+       execute
+         db
+         "DELETE FROM project_resources WHERE project_id=?"
+         [ id record_id ]
+     | Resource ->
+       execute
+         db
+         "DELETE FROM project_resources WHERE resource_id=?"
+         [ id record_id ]
+     | Task -> ());
+    execute
+      db
+      (Printf.sprintf "DELETE FROM %s WHERE id=?" (table_name kind))
+      [ id record_id ];
+    if Sql.changes db <> 1 then raise (Error "Record no longer exists"))
+;;
+
+let set_field db kind column record_id value =
+  execute
+    db
+    (Printf.sprintf
+       "UPDATE %s SET %s=?,updated_at=datetime('now') WHERE id=?"
+       (table_name kind)
+       column)
+    [ value; id record_id ];
+  if Sql.changes db <> 1 then raise (Error "Record no longer exists")
+;;
+
+let set_task_completed db task_id value = set_field db Task "completed" task_id (flag value)
+let complete_task db task_id = set_task_completed db task_id true
+let set_task_inbox db task_id value = set_field db Task "inbox" task_id (flag value)
+let set_task_archived db task_id value = set_field db Task "archived" task_id (flag value)
+
+let set_task_urgency db task_id value =
+  set_field db Task "urgency" task_id (text (Urgency.to_string value))
+;;
+
+let set_task_energy db task_id value =
+  set_field db Task "energy" task_id (text (Energy.to_string value))
+;;
+
+let set_area_completed db area_id value = set_field db Area "done" area_id (flag value)
+let set_area_archived db area_id value = set_field db Area "archived" area_id (flag value)
+
+let set_project_completed db project_id value =
+  set_field db Project "done" project_id (flag value)
+;;
+
+let set_project_archived db project_id value =
+  set_field db Project "archived" project_id (flag value)
+;;
+
+let set_resource_archived db resource_id value =
+  set_field db Resource "archived" resource_id (flag value)
+;;
+
+let set_resource_type db resource_id value =
+  set_field db Resource "resource_type" resource_id (text (Resource_type.to_string value))
 ;;
 
 let load db kind =
@@ -180,37 +339,67 @@ let load db kind =
       | Sql.Data.NULL -> None
       | _ -> Some (decode column)
     in
-    let parent () = optional (Sql.column_int64 row) 2 in
     let date = optional (fun column -> Date.of_string (string column)) in
     match kind with
-    | Area -> Area_record { id; name; category = string 2 }
+    | Area ->
+      Area_record
+        { id
+        ; name
+        ; category = string 2
+        ; completed = flag 3
+        ; archived = flag 4
+        ; start_date = date 5
+        ; due_date = date 6
+        ; created_at = string 7
+        ; updated_at = string 8
+        }
     | Project ->
       Project_record
         { id
         ; name
-        ; area_id = parent ()
+        ; area_id = optional (Sql.column_int64 row) 2
         ; start_date = date 3
         ; due_date = date 4
-        ; archived = flag 5
+        ; completed = flag 5
+        ; archived = flag 6
+        ; created_at = string 7
+        ; updated_at = string 8
         }
     | Task ->
       Task_record
         { id
         ; name
-        ; project_id = parent ()
+        ; project_id = optional (Sql.column_int64 row) 2
         ; start_date = date 3
         ; due_date = date 4
-        ; urgency = string 5
-        ; energy = string 6
+        ; urgency = Urgency.of_string (string 5)
+        ; energy = Energy.of_string (string 6)
         ; completed = flag 7
         ; inbox = flag 8
         ; archived = flag 9
+        ; created_at = string 10
+        ; updated_at = string 11
         }
     | Resource ->
       Resource_record
-        { id; name; area_id = parent (); resource_type = string 3; source = string 4 }
+        { id
+        ; name
+        ; area_id = optional (Sql.column_int64 row) 2
+        ; resource_type = Resource_type.of_string (string 3)
+        ; source = string 4
+        ; archived = flag 5
+        ; created_at = string 6
+        ; updated_at = string 7
+        }
   in
-  query db (Printf.sprintf "SELECT id,%s FROM %s ORDER BY id" columns table) [] decode
+  query
+    db
+    (Printf.sprintf
+       "SELECT id,%s,created_at,updated_at FROM %s ORDER BY id"
+       columns
+       table)
+    []
+    decode
 ;;
 
 let attachments db =

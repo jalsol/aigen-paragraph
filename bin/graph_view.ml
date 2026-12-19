@@ -12,6 +12,8 @@ type node =
 let width = 155.
 let height = 48.
 let pitch = 76.
+let minimap_w = 160.
+let minimap_h = 84.
 
 let kind_name = function
   | Area -> "Area"
@@ -19,6 +21,15 @@ let kind_name = function
   | Task -> "Task"
   | Resource -> "Resource"
 ;;
+
+let kind_color = function
+  | Area -> 0.26, 0.52, 0.96 (* Blue #4285F4 *)
+  | Project -> 0.30, 0.69, 0.31 (* Green #4CAF50 *)
+  | Task -> 1.00, 0.65, 0.15 (* Orange #FFA726 *)
+  | Resource -> 0.00, 0.74, 0.83 (* Cyan #00BCD4 *)
+;;
+
+let set_rgb context (r, g, b) = Cairo.set_source_rgb context r g b
 
 let layout graph =
   let column kind x offset =
@@ -77,7 +88,6 @@ let draw_link context source target =
     Cairo.move_to context x1 y1;
     match fst source.key, fst target.key with
     | Area, Resource when not (source.manually_placed || target.manually_placed) ->
-      (* Cross the project column in the gap above the resource's row. *)
       let lane = target.y -. 10. in
       Cairo.curve_to context 195. y1 189. lane 207. lane;
       Cairo.line_to context 384. lane;
@@ -86,26 +96,33 @@ let draw_link context source target =
   Cairo.stroke context
 ;;
 
-let draw_node context selected node =
+let draw_node context (palette : Themes.palette) selected node =
+  let is_selected = Option.equal equal_identity selected (Some node.key) in
   Cairo.rectangle context node.x node.y ~w:width ~h:height;
-  if Option.equal equal_identity selected (Some node.key)
-  then Cairo.set_source_rgb context 0.85 0.93 0.98
-  else Cairo.set_source_rgb context 1. 1. 1.;
+  set_rgb
+    context
+    (if is_selected then palette.Themes.node_selected_bg else palette.Themes.node_bg);
   Cairo.fill_preserve context;
-  if Option.equal equal_identity selected (Some node.key)
-  then Cairo.set_source_rgb context 0.19 0.40 0.59
-  else Cairo.set_source_rgb context 0.65 0.71 0.75;
-  Cairo.set_line_width context 1.;
+  set_rgb
+    context
+    (if is_selected
+     then palette.Themes.node_selected_border
+     else palette.Themes.node_border);
+  Cairo.set_line_width context (if is_selected then 2. else 1.);
   Cairo.stroke context;
-  Cairo.set_source_rgb context 0.27 0.34 0.40;
+  (* Type accent bar along the top of the card, keeping node bounds unchanged *)
+  set_rgb context (kind_color (fst node.key));
+  Cairo.rectangle context node.x node.y ~w:width ~h:5.;
+  Cairo.fill context;
+  set_rgb context palette.Themes.node_muted;
   text
     context
-    "Sans 9"
+    "Sans 8"
     (kind_name (fst node.key))
     ~x:(node.x +. 10.)
-    ~y:(node.y +. 5.)
+    ~y:(node.y +. 8.)
     ~width:135;
-  Cairo.set_source_rgb context 0.11 0.17 0.23;
+  set_rgb context palette.Themes.node_text;
   text
     context
     "Sans Medium 11"
@@ -124,14 +141,24 @@ type drag =
   ; mutable moved : bool
   }
 
-let create ~packing ~selected ~select =
+let create ~packing ~selected ~select ~theme =
   let panel = GPack.vbox ~packing () in
   let controls =
-    GPack.hbox ~border_width:6 ~packing:(fun widget -> panel#pack widget) ()
+    GPack.hbox ~spacing:10 ~border_width:6 ~packing:(fun widget -> panel#pack widget) ()
   in
   let reset =
     GButton.button ~label:"Reset layout" ~packing:(fun widget -> controls#pack widget) ()
   in
+  List.iter [ Area; Project; Task; Resource ] ~f:(fun kind ->
+    let swatch = GMisc.drawing_area ~packing:(fun w -> controls#pack w) () in
+    swatch#misc#set_size_request ~width:12 ~height:12 ();
+    ignore
+      (swatch#misc#connect#draw ~callback:(fun ctx ->
+         set_rgb ctx (kind_color kind);
+         Cairo.rectangle ctx 0. 2. ~w:10. ~h:10.;
+         Cairo.fill ctx;
+         true));
+    ignore (GMisc.label ~text:(kind_name kind) ~packing:(fun w -> controls#pack w) ()));
   let scroller =
     GBin.scrolled_window
       ~hpolicy:`AUTOMATIC
@@ -140,32 +167,147 @@ let create ~packing ~selected ~select =
       ()
   in
   let area = GMisc.drawing_area ~packing:scroller#add_with_viewport () in
+  let footer =
+    GPack.hbox ~spacing:8 ~border_width:6 ~packing:(fun widget -> panel#pack widget) ()
+  in
+  ignore
+    (GMisc.label
+       ~text:"Minimap (click or drag to pan)"
+       ~xalign:0.
+       ~packing:(fun w -> footer#pack ~expand:true ~fill:true w)
+       ());
+  let minimap = GMisc.drawing_area ~packing:(fun w -> footer#pack w) () in
+  minimap#misc#set_size_request
+    ~width:(Int.of_float minimap_w)
+    ~height:(Int.of_float minimap_h)
+    ();
   let nodes = ref [] in
   let edges = ref [] in
   let positions = Hashtbl.Poly.create () in
   let drag = ref None in
+  let minimap_dragging = ref false in
+  let canvas_bounds () =
+    List.fold !nodes ~init:(592., 160.) ~f:(fun (right, bottom) node ->
+      Float.max right (node.x +. width +. 24.), Float.max bottom (node.y +. height +. 24.))
+  in
+  let minimap_transform () =
+    let cw, ch = canvas_bounds () in
+    let scale = Float.min ((minimap_w -. 8.) /. cw) ((minimap_h -. 8.) /. ch) in
+    cw, ch, scale, (minimap_w -. (cw *. scale)) /. 2., (minimap_h -. (ch *. scale)) /. 2.
+  in
+  let pan_to_minimap mx my =
+    let cw, ch, ratio, ox, oy = minimap_transform () in
+    if Float.(ratio > 0.)
+    then (
+      let cx = (mx -. ox) /. ratio in
+      let cy = (my -. oy) /. ratio in
+      let hadj = scroller#hadjustment in
+      let vadj = scroller#vadjustment in
+      let hmax = Float.max 0. (Float.max cw hadj#upper -. hadj#page_size) in
+      let vmax = Float.max 0. (Float.max ch vadj#upper -. vadj#page_size) in
+      hadj#set_value (Float.clamp_exn ~min:0. ~max:hmax (cx -. (hadj#page_size /. 2.)));
+      vadj#set_value (Float.clamp_exn ~min:0. ~max:vmax (cy -. (vadj#page_size /. 2.)));
+      minimap#misc#queue_draw ())
+  in
+  let redraw_all () =
+    area#misc#queue_draw ();
+    minimap#misc#queue_draw ()
+  in
   let resize () =
-    let width, height =
-      List.fold !nodes ~init:(592., 120.) ~f:(fun (right, bottom) node ->
-        ( Float.max right (node.x +. width +. 24.)
-        , Float.max bottom (node.y +. height +. 24.) ))
-    in
-    area#misc#set_size_request
-      ~width:(Int.of_float width)
-      ~height:(Int.of_float height)
-      ()
+    let w, h = canvas_bounds () in
+    area#misc#set_size_request ~width:(Int.of_float w) ~height:(Int.of_float h) ();
+    minimap#misc#queue_draw ()
   in
   ignore
     (area#misc#connect#draw ~callback:(fun context ->
-       Cairo.set_source_rgb context 0.95 0.96 0.97;
+       let palette : Themes.palette = theme () in
+       set_rgb context palette.Themes.graph_bg;
        Cairo.paint context;
        List.iter !edges ~f:(fun (source, target) -> draw_link context source target);
-       List.iter !nodes ~f:(draw_node context (selected ()));
+       List.iter !nodes ~f:(draw_node context palette (selected ()));
        if List.is_empty !nodes
        then (
-         Cairo.set_source_rgb context 0.27 0.34 0.40;
-         text context "Sans 11" "Create a record to see it here." ~x:24. ~y:22. ~width:400);
+         set_rgb context palette.Themes.node_muted;
+         text
+           context
+           "Sans 11"
+           "Create a record to see it here."
+           ~x:24.
+           ~y:22.
+           ~width:400);
        true));
+  ignore
+    (minimap#misc#connect#draw ~callback:(fun context ->
+       let palette : Themes.palette = theme () in
+       let _, _, scale, ox, oy = minimap_transform () in
+       set_rgb context palette.Themes.node_bg;
+       Cairo.paint context;
+       set_rgb context palette.Themes.node_border;
+       Cairo.set_line_width context 1.;
+       Cairo.rectangle context 0.5 0.5 ~w:(minimap_w -. 1.) ~h:(minimap_h -. 1.);
+       Cairo.stroke context;
+       List.iter !edges ~f:(fun (s, t) ->
+         set_rgb context palette.Themes.node_muted;
+         Cairo.set_line_width context 0.8;
+         Cairo.move_to
+           context
+           (ox +. ((s.x +. (width /. 2.)) *. scale))
+           (oy +. ((s.y +. (height /. 2.)) *. scale));
+         Cairo.line_to
+           context
+           (ox +. ((t.x +. (width /. 2.)) *. scale))
+           (oy +. ((t.y +. (height /. 2.)) *. scale));
+         Cairo.stroke context);
+       List.iter !nodes ~f:(fun node ->
+         set_rgb context (kind_color (fst node.key));
+         Cairo.rectangle
+           context
+           (ox +. (node.x *. scale))
+           (oy +. (node.y *. scale))
+           ~w:(Float.max 4. (width *. scale))
+           ~h:(Float.max 3. (height *. scale));
+         Cairo.fill context);
+       let hadj = scroller#hadjustment in
+       let vadj = scroller#vadjustment in
+       set_rgb context palette.Themes.node_selected_border;
+       Cairo.set_line_width context 1.2;
+       Cairo.rectangle
+         context
+         (ox +. (hadj#value *. scale))
+         (oy +. (vadj#value *. scale))
+         ~w:(Float.min minimap_w (hadj#page_size *. scale))
+         ~h:(Float.min minimap_h (vadj#page_size *. scale));
+       Cairo.stroke context;
+       true));
+  ignore
+    (scroller#hadjustment#connect#value_changed ~callback:(fun () ->
+       minimap#misc#queue_draw ()));
+  ignore
+    (scroller#vadjustment#connect#value_changed ~callback:(fun () ->
+       minimap#misc#queue_draw ()));
+  minimap#event#add [ `BUTTON_PRESS; `BUTTON_RELEASE; `POINTER_MOTION ];
+  ignore
+    (minimap#event#connect#button_press ~callback:(fun event ->
+       if GdkEvent.Button.button event = 1
+       then (
+         minimap_dragging := true;
+         pan_to_minimap (GdkEvent.Button.x event) (GdkEvent.Button.y event);
+         true)
+       else false));
+  ignore
+    (minimap#event#connect#motion_notify ~callback:(fun event ->
+       if !minimap_dragging
+       then (
+         pan_to_minimap (GdkEvent.Motion.x event) (GdkEvent.Motion.y event);
+         true)
+       else false));
+  ignore
+    (minimap#event#connect#button_release ~callback:(fun event ->
+       if GdkEvent.Button.button event = 1
+       then (
+         minimap_dragging := false;
+         true)
+       else false));
   area#event#add [ `BUTTON_PRESS; `BUTTON_RELEASE; `POINTER_MOTION ];
   ignore
     (area#event#connect#button_press ~callback:(fun event ->
@@ -207,7 +349,7 @@ let create ~packing ~selected ~select =
       node.y <- Float.max 0. (gesture.start_y +. dy);
       node.manually_placed <- true;
       Hashtbl.set positions ~key:node.key ~data:(node.x, node.y);
-      area#misc#queue_draw ())
+      redraw_all ())
   in
   ignore
     (area#event#connect#motion_notify ~callback:(fun event ->
@@ -247,7 +389,7 @@ let create ~packing ~selected ~select =
          | Some source, Some target -> Some (source, target)
          | _ -> None);
     resize ();
-    area#misc#queue_draw ()
+    redraw_all ()
   in
   ignore
     (reset#connect#clicked ~callback:(fun () ->
@@ -255,5 +397,5 @@ let create ~packing ~selected ~select =
        update !current_graph;
        scroller#hadjustment#set_value 0.;
        scroller#vadjustment#set_value 0.));
-  update, area#misc#queue_draw
+  update, redraw_all
 ;;

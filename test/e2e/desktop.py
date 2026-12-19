@@ -9,33 +9,88 @@ import tempfile
 import time
 
 import gi
-gi.require_version('Atspi','2.0')
+gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi as A
 A.init()
+
+
 def tree(node):
     yield node
     for i in range(node.get_child_count()):
-        child=node.get_child_at_index(i)
+        child = node.get_child_at_index(i)
         if child is not None:
             yield from tree(child)
-def find(name,role=None):
+
+
+def find(name, role=None, root=None, require_showing=True):
     for _ in range(30):
-        for n in tree(A.get_desktop(0)):
-            if n.get_name()==name and (role is None or n.get_role_name()==role) and n.get_state_set().contains(A.StateType.SHOWING):
+        scope = A.get_desktop(0) if root is None else root
+        for n in tree(scope):
+            if (
+                n.get_name() == name
+                and (role is None or n.get_role_name() == role)
+                and (not require_showing or n.get_state_set().contains(A.StateType.SHOWING))
+            ):
                 return n
-        time.sleep(.08)
-    raise AssertionError((name,role))
-def action(name,role='button'):
-    n=find(name,role)
+        time.sleep(0.08)
+    raise AssertionError((name, role))
+
+
+def find_all(name=None, role=None, root=None):
+    scope = A.get_desktop(0) if root is None else root
+    return [
+        n
+        for n in tree(scope)
+        if (name is None or n.get_name() == name)
+        and (role is None or n.get_role_name() == role)
+        and n.get_state_set().contains(A.StateType.SHOWING)
+    ]
+
+
+def action(name, role='button', root=None, require_showing=True):
+    n = find(name, role, root=root, require_showing=require_showing)
     assert n.do_action(0)
-    time.sleep(.12)
-def field(name,value=None):
-    label=find(name,'label')
-    n=label.get_parent().get_child_at_index(label.get_index_in_parent()+1)
-    assert n.get_role_name()=='text'
+    time.sleep(0.12)
+
+
+def inspector_root():
+    # The right pane of the horizontal split pane contains the inspector.
+    for n in tree(A.get_desktop(0)):
+        if n.get_role_name() == 'split pane':
+            return n.get_child_at_index(1)
+    return A.get_desktop(0)
+
+
+def field(name, value=None):
+    label = find(name, 'label', root=inspector_root())
+    n = label.get_parent().get_child_at_index(label.get_index_in_parent() + 1)
+    assert n.get_role_name() == 'text', n.get_role_name()
     if value is None:
-        return A.Text.get_text(n,0,-1)
+        return A.Text.get_text(n, 0, -1)
     assert n.set_text_contents(value)
+
+
+def combo_for_label(label_name):
+    label = find(label_name, 'label', root=inspector_root())
+    n = label.get_parent().get_child_at_index(label.get_index_in_parent() + 1)
+    assert n.get_role_name() == 'combo box', n.get_role_name()
+    return n
+
+
+def choose_labeled(label_name, target):
+    combo = combo_for_label(label_name)
+    assert combo.do_action(0)
+    time.sleep(0.12)
+    action(target, 'menu item')
+    assert combo_for_label(label_name).get_name() == target
+
+
+def choose(current, target, root=None):
+    action(current, 'combo box', root=root)
+    action(target, 'menu item')
+    find(target, 'combo box', root=root)
+
+
 def pointer(x, y, end=None):
     x11 = ctypes.CDLL("libX11.so.6")
     xtst = ctypes.CDLL("libXtst.so.6")
@@ -50,146 +105,240 @@ def pointer(x, y, end=None):
         xtst.XTestFakeButtonEvent(display, 1, 0, 0)
     finally:
         x11.XCloseDisplay(display)
-    time.sleep(.15)
+    time.sleep(0.15)
 
 
-def click(name,role=None):
-    n=find(name,role)
-    r=n.get_extents(A.CoordType.SCREEN)
-    pointer(r.x+r.width//2,r.y+r.height//2)
+def click(name, role=None, root=None):
+    n = find(name, role, root=root)
+    r = n.get_extents(A.CoordType.SCREEN)
+    pointer(r.x + r.width // 2, r.y + r.height // 2)
+
+
 def tab(name):
-    click(name,'page tab')
+    click(name, 'page tab')
+
+
+def active_tab_panel():
+    for n in tree(A.get_desktop(0)):
+        if n.get_role_name() == 'page tab list':
+            parent = n
+            for child in tree(parent):
+                if child.get_role_name() == 'page tab' and child.get_state_set().contains(A.StateType.SELECTED):
+                    return child
+    raise AssertionError("No selected page tab")
+
+
+def graph_area():
+    for _ in range(30):
+        candidates = find_all('', 'drawing area')
+        if candidates:
+            return max(
+                candidates,
+                key=lambda n: (
+                    n.get_extents(A.CoordType.SCREEN).width
+                    * n.get_extents(A.CoordType.SCREEN).height
+                ),
+            )
+        time.sleep(0.08)
+    raise AssertionError("Graph drawing area not found")
+
+
 def graph_click(x, y, *, drag_by=None):
-    r=find('','drawing area').get_extents(A.CoordType.SCREEN)
+    r = graph_area().get_extents(A.CoordType.SCREEN)
     origin = r.x + x, r.y + y
     end = None if drag_by is None else (origin[0] + drag_by[0], origin[1] + drag_by[1])
     pointer(*origin, end=end)
+
+
 def graph_image():
-    gi.require_version('Gdk','3.0')
+    gi.require_version('Gdk', '3.0')
     from gi.repository import Gdk
-    r=find('','drawing area').get_extents(A.CoordType.SCREEN)
-    return Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(),r.x,r.y,r.width,r.height)
-def color_near(pix,x,y,which):
-    goal={'area':(41,122,110),'project':(79,89,163)}[which]
-    pixels=pix.get_pixels()
-    def color(i,j):
-        start=j*pix.get_rowstride()+i*pix.get_n_channels()
-        return pixels[start:start+3]
-    return any(sum(abs(a-b) for a,b in zip(color(i,j),goal))<60
-               for i in range(x-2,x+3) for j in range(y-2,y+3))
-def choose(current,target):
-    action(current,'combo box')
-    action(target,'menu item')
-    find(target,'combo box')
-def showing(name,role):
-    return any(n.get_name()==name and n.get_role_name()==role and n.get_state_set().contains(A.StateType.SHOWING)
-               for n in tree(A.get_desktop(0)))
+    r = graph_area().get_extents(A.CoordType.SCREEN)
+    return Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), r.x, r.y, r.width, r.height)
+
+
+def pixel_rgb(pix, x, y):
+    pixels = pix.get_pixels()
+    start = y * pix.get_rowstride() + x * pix.get_n_channels()
+    return tuple(pixels[start:start + 3])
+
+
+def color_near(pix, x, y, which):
+    goal = {
+        'area': (41, 122, 110),
+        'project': (79, 89, 163),
+        'node_area': (66, 133, 244),
+        'node_project': (76, 175, 80),
+        'node_task': (255, 167, 38),
+        'node_resource': (0, 188, 212),
+        'bg_dracula': (40, 42, 54),
+        'bg_light': (242, 245, 247),
+    }[which]
+    return any(
+        sum(abs(a - b) for a, b in zip(pixel_rgb(pix, i, j), goal)) < 60
+        for i in range(max(0, x - 2), min(pix.get_width(), x + 3))
+        for j in range(max(0, y - 2), min(pix.get_height(), y + 3))
+    )
+
+
+def showing(name, role, root=None):
+    scope = A.get_desktop(0) if root is None else root
+    return any(
+        n.get_name() == name
+        and n.get_role_name() == role
+        and n.get_state_set().contains(A.StateType.SHOWING)
+        for n in tree(scope)
+    )
+
+
+def find_task_checkbox(task_name, root):
+    btn = find(task_name, 'button', root=root)
+    row = btn.get_parent()
+    for i in range(row.get_child_count()):
+        child = row.get_child_at_index(i)
+        if child is not None and child.get_role_name() == 'check box':
+            return child
+    raise AssertionError(f"No check box in row for {task_name}")
+
+
+def find_progress_value(project_name, expected):
+    for _ in range(30):
+        ws = active_tab_panel()
+        btn = find(project_name, 'button', root=ws)
+        entry = btn.get_parent()
+        for i in range(entry.get_child_count()):
+            child = entry.get_child_at_index(i)
+            if child is not None and child.get_role_name() == 'progress bar':
+                val = A.Value.get_current_value(child)
+                if abs(val - expected) < 0.01:
+                    return child
+        time.sleep(0.08)
+    raise AssertionError(f"Progress bar for {project_name!r} did not reach {expected}")
 
 
 def create_and_move_task(database):
     tab('Areas')
     action('New area')
-    field('Name','Work')
+    field('Name', 'Work')
     action('Save')
     tab('Projects')
-    for project in ['Draft','Review']:
+    for project in ['Draft', 'Review']:
         action('New project')
-        field('Name',project)
-        choose('Unassigned','Work')
+        field('Name', project)
+        choose_labeled('Area', 'Work')
         action('Save')
     tab('Tasks')
     action('New task')
-    field('Name','Check references')
-    choose('Unassigned','Draft')
+    field('Name', 'Check references')
+    choose_labeled('Project', 'Draft')
     action('Save')
-    find('Draft','label')
+    tasks_panel = active_tab_panel()
+    find('Draft', 'button', root=tasks_panel)
     tab('Graph')
-    image=graph_image()
-    assert color_near(image,392,50,'project')
-    assert not color_near(image,392,88,'project')
-    graph_click(488,46)
-    assert field('Name')=='Check references'
-    choose('Draft','Review')
+    image = graph_image()
+    assert color_near(image, 392, 50, 'project')
+    assert not color_near(image, 392, 88, 'project')
+    graph_click(488, 46)
+    assert field('Name') == 'Check references'
+    choose_labeled('Project', 'Review')
     with sqlite3.connect(database) as db:
-        db.execute("CREATE TRIGGER fail_move BEFORE UPDATE ON tasks "
-                   "BEGIN SELECT RAISE(ABORT, 'temporary move failure'); END")
+        db.execute(
+            "CREATE TRIGGER fail_move BEFORE UPDATE ON tasks "
+            "BEGIN SELECT RAISE(ABORT, 'temporary move failure'); END"
+        )
         action('Save')
         assert any("temporary move failure" in node.get_name() for node in tree(A.get_desktop(0)))
         assert db.execute("SELECT project_id FROM tasks").fetchall() == [(1,)]
         tab('Tasks')
-        find('Draft', 'label')
-        assert not showing('Review', 'label')
+        tasks_panel = active_tab_panel()
+        find('Draft', 'button', root=tasks_panel)
+        assert not showing('Review', 'button', root=tasks_panel)
         db.execute("DROP TRIGGER fail_move")
     action('Save')
     tab('Graph')
-    image=graph_image()
-    assert not color_near(image,392,50,'project')
-    assert color_near(image,392,88,'project')
+    image = graph_image()
+    assert not color_near(image, 392, 50, 'project')
+    assert color_near(image, 392, 88, 'project')
     tab('Tasks')
-    find('Review','label')
-    assert not showing('Draft','label')
+    tasks_panel = active_tab_panel()
+    find('Review', 'button', root=tasks_panel)
+    assert not showing('Draft', 'button', root=tasks_panel)
 
 
 def check_moved_task():
     tab('Tasks')
-    find('Review','label')
-    assert not showing('Draft','label')
-    assert sum(n.get_name()=='Check references' for n in tree(find('Tasks','page tab')))==1
+    tasks_panel = active_tab_panel()
+    find('Review', 'button', root=tasks_panel)
+    assert not showing('Draft', 'button', root=tasks_panel)
+    assert sum(n.get_name() == 'Check references' for n in tree(tasks_panel)) == 1
     tab('Projects')
-    find('Draft','button')
-    find('Review','button')
+    projects_panel = active_tab_panel()
+    find('Draft', 'button', root=projects_panel)
+    find('Review', 'button', root=projects_panel)
     tab('Graph')
-    image=graph_image()
-    assert not color_near(image,392,50,'project')
-    assert color_near(image,392,88,'project')
-    graph_click(488,46)
-    assert field('Name')=='Check references'
-    find('Review','combo box')
+    image = graph_image()
+    assert not color_near(image, 392, 50, 'project')
+    assert color_near(image, 392, 88, 'project')
+    graph_click(488, 46)
+    assert field('Name') == 'Check references'
+    assert combo_for_label('Project').get_name() == 'Review'
 
 
 def share_and_detach_resource():
     tab('Resources')
     action('New resource')
-    field('Name','Style guide')
-    choose('Unassigned','Work')
-    action('Draft','check box')
-    action('Review','check box')
+    field('Name', 'Style guide')
+    choose_labeled('Area', 'Work')
+    choose_labeled('Type', 'URL')
+    field('Source', 'https://example.org/style')
+    insp = inspector_root()
+    action('Draft', 'check box', root=insp)
+    action('Review', 'check box', root=insp)
     action('Save')
+    res_panel = active_tab_panel()
+    link = find('https://example.org/style', root=res_panel)
+    assert link.get_role_name() in ('link', 'button', 'push button'), link.get_role_name()
     tab('Graph')
-    image=graph_image()
-    assert color_near(image,300,88,'area')
-    assert color_near(image,385,57,'project')
-    assert color_near(image,385,122,'project')
-    graph_click(488,122)
-    assert field('Name')=='Style guide'
-    find('Work','combo box')
-    assert find('Draft','check box').get_state_set().contains(A.StateType.CHECKED)
-    assert find('Review','check box').get_state_set().contains(A.StateType.CHECKED)
-    action('Draft','check box')
+    image = graph_image()
+    assert color_near(image, 300, 88, 'area')
+    assert color_near(image, 385, 57, 'project')
+    assert color_near(image, 385, 122, 'project')
+    graph_click(488, 122)
+    assert field('Name') == 'Style guide'
+    assert combo_for_label('Area').get_name() == 'Work'
+    insp = inspector_root()
+    assert find('Draft', 'check box', root=insp).get_state_set().contains(A.StateType.CHECKED)
+    assert find('Review', 'check box', root=insp).get_state_set().contains(A.StateType.CHECKED)
+    action('Draft', 'check box', root=insp)
     action('Save')
-    image=graph_image()
-    assert color_near(image,300,88,'area')
-    assert not color_near(image,385,57,'project')
-    assert color_near(image,385,122,'project')
+    image = graph_image()
+    assert color_near(image, 300, 88, 'area')
+    assert not color_near(image, 385, 57, 'project')
+    assert color_near(image, 385, 122, 'project')
 
 
 def check_shared_resource(database):
     tab('Resources')
-    find('Work','label')
-    assert sum(n.get_role_name()=='button' and n.get_name()!='New resource'
-               for n in tree(find('Resources','page tab')))==1
+    res_panel = active_tab_panel()
+    find('Work', 'button', root=res_panel)
+    find('Style guide', 'button', root=res_panel)
+    link = find('https://example.org/style', root=res_panel)
+    assert link.get_role_name() in ('link', 'button', 'push button'), link.get_role_name()
     tab('Graph')
-    image=graph_image()
-    assert color_near(image,300,88,'area')
-    assert not color_near(image,385,57,'project')
-    assert color_near(image,385,122,'project')
-    graph_click(488,122)
-    assert field('Name')=='Style guide'
-    find('Work','combo box')
-    assert find('Review','check box').get_state_set().contains(A.StateType.CHECKED)
-    assert not find('Draft','check box').get_state_set().contains(A.StateType.CHECKED)
+    image = graph_image()
+    assert color_near(image, 300, 88, 'area')
+    assert not color_near(image, 385, 57, 'project')
+    assert color_near(image, 385, 122, 'project')
+    graph_click(488, 122)
+    assert field('Name') == 'Style guide'
+    assert combo_for_label('Area').get_name() == 'Work'
+    insp = inspector_root()
+    assert find('Review', 'check box', root=insp).get_state_set().contains(A.StateType.CHECKED)
+    assert not find('Draft', 'check box', root=insp).get_state_set().contains(A.StateType.CHECKED)
     with sqlite3.connect(database) as db:
-        assert db.execute('SELECT name,area_id FROM resources').fetchall() == [('Style guide', 1)]
+        assert db.execute('SELECT name,area_id,resource_type,archived FROM resources').fetchall() == [
+            ('Style guide', 1, 'URL', 0)
+        ]
         assert db.execute('SELECT * FROM project_resources').fetchall() == [(2, 1)]
 
 
@@ -208,31 +357,133 @@ def drag_and_complete_task():
     assert field("Name") == "Style guide"
     graph_click(510, 186)
     assert field("Name") == "Check references"
-    find("Review", "combo box")
-    field("Urgency", "High")
+    assert combo_for_label("Project").get_name() == "Review"
+    choose_labeled("Urgency", "High")
+    choose_labeled("Energy", "Easy - 1h")
     action("Save")
     graph_click(488, 122)
     graph_click(510, 186)
     assert field("Name") == "Check references"
-    assert field("Urgency") == "High"
+    assert combo_for_label("Urgency").get_name() == "High"
+    assert combo_for_label("Energy").get_name() == "Easy - 1h"
     action("Reset layout")
     graph_click(488, 46)
     assert field("Name") == "Check references"
 
-    action("Inbox", "check box")
+    # Uncheck Inbox -> appears in Next Actions
+    action("Inbox", "check box", root=inspector_root())
     action("Save")
     tab("Workspace")
-    find("Review · 0 of 1 complete", "button")
-    action("Complete Check references")
-    find("Review · 1 of 1 complete", "button")
-    assert not showing("Complete Check references", "button")
+    ws = active_tab_panel()
+    find("2 projects • 1 task", "label", root=ws)
+    find("Style guide", "button", root=ws)
+    find_progress_value("Review", 0.0)
+    cb = find_task_checkbox("Check references", ws)
+    assert cb.do_action(0)
+    time.sleep(0.15)
+    find_progress_value("Review", 1.0)
+    assert not showing("Check references", "button", root=ws)
 
 
-def check_completion():
-    find("Review · 1 of 1 complete", "button")
+def check_completion_filters_navigation_and_delete(database):
+    find_progress_value("Review", 1.0)
     tab("Tasks")
-    action("Check references")
-    assert find("Completed", "check box").get_state_set().contains(A.StateType.CHECKED)
+    tasks_panel = active_tab_panel()
+    # Default filter Done: No hides completed Check references
+    assert not showing("Check references", "button", root=tasks_panel)
+    action("Done: No", root=tasks_panel)
+    find("Check references", "button", root=tasks_panel)
+    action("Check references", root=tasks_panel)
+    insp = inspector_root()
+    assert find("Completed", "check box", root=insp).get_state_set().contains(A.StateType.CHECKED)
+
+    # Test cross-navigation from Task -> Work (Area) -> back to Task
+    action("Work", "button", root=insp, require_showing=False)
+    assert field("Name") == "Work"
+    field("Category", "Engineering")
+    action("Pick due date", root=insp)
+    action("OK")
+    action("Save")
+    insp = inspector_root()
+    assert len(field("Due date (YYYY-MM-DD)")) == 10
+    action("Check references", "button", root=insp, require_showing=False)
+    assert field("Name") == "Check references"
+
+    # Two-way Inbox toggle on Workspace
+    action("Inbox", "check box", root=inspector_root())
+    action("Save")
+    tab("Workspace")
+    ws = active_tab_panel()
+    cb = find_task_checkbox("Check references", ws)
+    assert cb.get_state_set().contains(A.StateType.CHECKED)
+    assert cb.do_action(0)
+    time.sleep(0.15)
+    cb = find_task_checkbox("Check references", ws)
+    assert not cb.get_state_set().contains(A.StateType.CHECKED)
+
+    # Non-destructive delete of Review project preserves Check references & Style guide
+    tab("Projects")
+    action("Review", "button", root=active_tab_panel())
+    action("Delete", root=inspector_root())
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT name FROM projects").fetchall() == [("Draft",)]
+        assert db.execute("SELECT name, project_id, completed FROM tasks").fetchall() == [
+            ("Check references", None, 0)
+        ]
+        assert db.execute("SELECT * FROM project_resources").fetchall() == []
+        assert db.execute("SELECT name, area_id FROM resources").fetchall() == [
+            ("Style guide", 1)
+        ]
+        assert db.execute("SELECT name, category FROM areas").fetchall() == [
+            ("Work", "Engineering")
+        ]
+
+
+def check_polish_shell_and_graph(database):
+    # Graph node type accent colors and minimap
+    tab("Graph")
+    find("Minimap (click or drag to pan)", "label")
+    image = graph_image()
+    assert color_near(image, 60, 24, "node_area")
+    assert color_near(image, 250, 24, "node_project")
+    assert color_near(image, 450, 24, "node_task")
+    assert color_near(image, 450, 100, "node_resource")
+    assert color_near(image, 10, 10, "bg_light")
+
+    # Select a node so we verify Inspector toggle preserves selection
+    graph_click(80, 46)
+    assert field("Name") == "Work"
+
+    # Switch theme to Dracula and verify canvas repaints immediately
+    action("Theme", "menu")
+    action("Dracula", "radio menu item", require_showing=False)
+    time.sleep(0.25)
+    image = graph_image()
+    assert color_near(image, 10, 10, "bg_dracula")
+
+    # Switch back to Light
+    action("Theme", "menu")
+    action("Light", "radio menu item", require_showing=False)
+    time.sleep(0.25)
+    image = graph_image()
+    assert color_near(image, 10, 10, "bg_light")
+
+    # Hide and restore Inspector via Window -> Inspector
+    action("Window", "menu")
+    action("Inspector", "check menu item", require_showing=False)
+    time.sleep(0.15)
+    assert not showing("Name", "label", root=inspector_root())
+    action("Window", "menu")
+    action("Inspector", "check menu item", require_showing=False)
+    time.sleep(0.15)
+    assert field("Name") == "Work"
+
+    # Settings tab shows resolved DB path and Open Data Folder button
+    tab("Settings")
+    settings_panel = active_tab_panel()
+    find(f"Database: {database}", "label", root=settings_panel)
+    find(f"Folder: {database.parent}", "label", root=settings_panel)
+    find("Open Data Folder", "button", root=settings_panel)
 
 
 def run_desktop(executable, database, close_window, *scenarios):
@@ -261,9 +512,20 @@ def main():
         subprocess.run(["cc", "close_window.c", "-lX11", "-o", close_window], check=True)
         run_desktop(executable, database, close_window, partial(create_and_move_task, database))
         run_desktop(executable, database, close_window, check_moved_task, share_and_detach_resource)
-        run_desktop(executable, database, close_window,
-                    partial(check_shared_resource, database), drag_and_complete_task)
-        run_desktop(executable, database, close_window, check_completion)
+        run_desktop(
+            executable,
+            database,
+            close_window,
+            partial(check_shared_resource, database),
+            partial(check_polish_shell_and_graph, database),
+            drag_and_complete_task,
+        )
+        run_desktop(
+            executable,
+            database,
+            close_window,
+            partial(check_completion_filters_navigation_and_delete, database),
+        )
 
 
 if __name__ == "__main__":
